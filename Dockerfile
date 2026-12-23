@@ -9,7 +9,7 @@ WORKDIR /build/scanner
 RUN cargo build --release
 
 # ── Stage 2: Go API ──────────────────────────────────
-FROM golang:1.22-bookworm AS go-builder
+FROM golang:1.26-bookworm AS go-builder
 WORKDIR /build
 
 COPY api/go.mod api/go.sum ./

@@ -59,7 +59,7 @@ Fix typos, clarify instructions, add examples — docs PRs are always welcome.
 | Tool   | Version | Install                                       |
 |--------|---------|-----------------------------------------------|
 | Rust   | 1.75+   | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh` |
-| Go     | 1.22+   | https://go.dev/dl/                            |
+| Go     | 1.26+   | https://go.dev/dl/                            |
 | Git    | any     | `apt install git`                             |
 | Docker | 24+     | Optional, for container testing               |
 
