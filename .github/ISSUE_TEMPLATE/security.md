@@ -7,7 +7,7 @@ assignees: ''
 
 ---
 
-> ⚠️ **IMPORTANT**: If this is a critical vulnerability that could be exploited by an attacker,
+> **IMPORTANT**: If this is a critical vulnerability that could be exploited by an attacker,
 > **do NOT open a public issue**. Instead, email the maintainer directly or use
 > GitHub's [private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing/privately-reporting-a-security-vulnerability).
 

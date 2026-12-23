@@ -2,12 +2,12 @@
 <!-- Brief description of the change -->
 
 ## Type of Change
-- [ ] 🐛 Bug fix
-- [ ] 💡 New feature
-- [ ] ♻️  Refactor (no behavior change)
-- [ ] 📖 Documentation
-- [ ] 🧪 Tests
-- [ ] 🔧 Chore (CI, build, deps)
+- [ ] Bug fix
+- [ ] New feature
+- [ ] Refactor (no behavior change)
+- [ ] Documentation
+- [ ] Tests
+- [ ] Chore (CI, build, deps)
 
 ## Related Issue
 Closes #<!-- issue number -->

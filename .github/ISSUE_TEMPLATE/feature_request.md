@@ -7,7 +7,7 @@ assignees: ''
 
 ---
 
-## 💡 What problem does this solve?
+## What problem does this solve?
 <!-- Describe the problem or limitation you're facing -->
 <!-- Example: "I want to be notified when a critical CVE is found but currently..." -->
 

@@ -1,4 +1,4 @@
-# Contributing to VulnCore 🛡️
+# Contributing to VulnCore
 
 Thanks for taking the time to contribute. Every bug report, feature idea, and pull request makes VulnCore better.
 
@@ -26,7 +26,7 @@ Be respectful. No harassment, discrimination, or toxic behavior. This is a learn
 
 ## How Can I Contribute?
 
-### 🐛 Report a Bug
+### Report a Bug
 
 Open an issue using the **Bug Report** template. Include:
 - Your Linux distro and version (`uname -a`)
@@ -35,18 +35,18 @@ Open an issue using the **Bug Report** template. Include:
 - Logs (`journalctl -u vulncore -n 50` or terminal output)
 - Rust and Go versions
 
-### 💡 Suggest a Feature
+### Suggest a Feature
 
 Open an issue using the **Feature Request** template. Describe the problem you're solving, not just the solution.
 
-### 🔧 Submit a Fix or Feature
+### Submit a Fix or Feature
 
 1. Check existing issues and PRs to avoid duplicates
 2. Fork the repo and create your branch from `develop`
 3. Write code and tests
 4. Open a Pull Request targeting `develop`
 
-### 📖 Improve Documentation
+### Improve Documentation
 
 Fix typos, clarify instructions, add examples — docs PRs are always welcome.
 

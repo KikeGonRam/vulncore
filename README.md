@@ -1,4 +1,4 @@
-# VulnCore 🛡️
+# VulnCore
 
 **High-performance vulnerability scanner for Linux servers.**  
 Built with Rust (scanner engine) + Go (REST API) + Web dashboard.
@@ -279,10 +279,10 @@ The webhook payload includes the scan target, scan type, session ID, and a break
 
 | Level      | CVSS Score | Action                    |
 |------------|------------|---------------------------|
-| 🔴 CRITICAL | ≥ 9.0      | Immediate patch required  |
-| 🟠 HIGH     | 7.0–8.9    | Urgent review             |
-| 🟡 MEDIUM   | 4.0–6.9    | Monitor and plan patch    |
-| 🟢 LOW      | < 4.0      | Informational             |
+| CRITICAL    | ≥ 9.0      | Immediate patch required  |
+| HIGH        | 7.0–8.9    | Urgent review             |
+| MEDIUM      | 4.0–6.9    | Monitor and plan patch    |
+| LOW         | < 4.0      | Informational             |
 
 ---
 
