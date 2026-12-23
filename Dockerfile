@@ -1,5 +1,5 @@
 # ── Stage 1: Rust scanner ────────────────────────────
-FROM rust:1.75-slim AS rust-builder
+FROM rust:1-slim AS rust-builder
 WORKDIR /build
 
 RUN apt-get update -q && apt-get install -y -q pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
