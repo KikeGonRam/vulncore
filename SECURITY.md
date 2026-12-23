@@ -4,11 +4,11 @@
 
 | Version | Supported | Notes                              |
 |---------|-----------|------------------------------------|
-| 0.5.x   | ✅ Yes     | Current — Docker + auth            |
-| 0.4.x   | ✅ Yes     | Auth + export + webhooks           |
-| 0.3.x   | ⚠️ Partial | Dashboard redesign — no auth       |
-| 0.2.x   | ❌ No      | Missing auth — do not expose publicly |
-| 0.1.x   | ❌ No      | No auth, no WAL, no webhooks       |
+| 0.5.x   | Yes        | Current — Docker + auth            |
+| 0.4.x   | Yes        | Auth + export + webhooks           |
+| 0.3.x   | Partial    | Dashboard redesign — no auth       |
+| 0.2.x   | No         | Missing auth — do not expose publicly |
+| 0.1.x   | No         | No auth, no WAL, no webhooks       |
 
 ---
 

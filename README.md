@@ -1,4 +1,4 @@
-# VulnCore 🛡️
+# VulnCore
 
 **High-performance vulnerability scanner for Linux servers.**  
 Built with Rust (scanner engine) + Go (REST API) + Web dashboard.
@@ -6,7 +6,7 @@ Built with Rust (scanner engine) + Go (REST API) + Web dashboard.
 [![CI](https://github.com/KikeGonRam/vulncore/actions/workflows/ci.yml/badge.svg)](https://github.com/KikeGonRam/vulncore/actions)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 ![Rust](https://img.shields.io/badge/rust-1.75%2B-orange)
-![Go](https://img.shields.io/badge/go-1.22%2B-blue)
+![Go](https://img.shields.io/badge/go-1.26%2B-blue)
 ![Linux](https://img.shields.io/badge/platform-linux-green)
 ![Docker](https://img.shields.io/badge/docker-ready-2496ED)
 
@@ -43,7 +43,7 @@ configs/   → TOML  — configuration file, systemd service unit
 | Tool    | Version        | Notes                          |
 |---------|----------------|--------------------------------|
 | Rust    | 1.75+          | For building the scanner       |
-| Go      | 1.22+          | For building the API           |
+| Go      | 1.26+          | For building the API           |
 | Linux   | Any modern     | WSL2 supported                 |
 | Docker  | 24+            | Optional — for containerized deploy |
 
@@ -279,10 +279,10 @@ The webhook payload includes the scan target, scan type, session ID, and a break
 
 | Level      | CVSS Score | Action                    |
 |------------|------------|---------------------------|
-| 🔴 CRITICAL | ≥ 9.0      | Immediate patch required  |
-| 🟠 HIGH     | 7.0–8.9    | Urgent review             |
-| 🟡 MEDIUM   | 4.0–6.9    | Monitor and plan patch    |
-| 🟢 LOW      | < 4.0      | Informational             |
+| CRITICAL    | ≥ 9.0      | Immediate patch required  |
+| HIGH        | 7.0–8.9    | Urgent review             |
+| MEDIUM      | 4.0–6.9    | Monitor and plan patch    |
+| LOW         | < 4.0      | Informational             |
 
 ---
 

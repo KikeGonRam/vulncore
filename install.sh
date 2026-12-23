@@ -68,8 +68,8 @@ fi
 
 # ── Install Go ────────────────────────────────────────────────────────────────
 if ! command -v go &>/dev/null; then
-  info "Installing Go 1.22..."
-  GO_VER="1.22.3"
+  info "Installing Go 1.26..."
+  GO_VER="1.26.10"
   curl -sSL "https://go.dev/dl/go${GO_VER}.linux-amd64.tar.gz" | tar -C /usr/local -xz
   export PATH="$PATH:/usr/local/go/bin"
   echo 'export PATH=$PATH:/usr/local/go/bin' >> /etc/profile.d/go.sh

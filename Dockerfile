@@ -1,5 +1,5 @@
 # ── Stage 1: Rust scanner ────────────────────────────
-FROM rust:1.75-slim AS rust-builder
+FROM rust:1-slim AS rust-builder
 WORKDIR /build
 
 RUN apt-get update -q && apt-get install -y -q pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
@@ -9,7 +9,7 @@ WORKDIR /build/scanner
 RUN cargo build --release
 
 # ── Stage 2: Go API ──────────────────────────────────
-FROM golang:1.22-bookworm AS go-builder
+FROM golang:1.26-bookworm AS go-builder
 WORKDIR /build
 
 COPY api/go.mod api/go.sum ./

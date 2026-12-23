@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
 
   # ── Rust Scanner ──────────────────────────────────────────
@@ -14,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -22,7 +25,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -47,7 +50,7 @@ jobs:
         run: cargo build --release
 
       - name: Upload scanner binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vulncore-scanner-linux-amd64
           path: scanner/target/release/vulncore-scanner
@@ -58,12 +61,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
-          go-version: '1.22'
+          go-version-file: api/go.mod
 
       - name: Install dependencies
         working-directory: api
@@ -84,10 +87,20 @@ jobs:
         run: go build -ldflags="-s -w" -o vulncore-api .
 
       - name: Upload API binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vulncore-api-linux-amd64
           path: api/vulncore-api
+
+  # ── Docker ────────────────────────────────────────────────
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t vulncore:ci .
 
   # ── Release Package ───────────────────────────────────────
   package:
@@ -97,16 +110,16 @@ jobs:
     if: github.ref == 'refs/heads/main'
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download scanner
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: vulncore-scanner-linux-amd64
           path: dist/
 
       - name: Download API
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: vulncore-api-linux-amd64
           path: dist/
@@ -117,7 +130,7 @@ jobs:
           zip -r vulncore-linux-amd64.zip dist/ web/ configs/ README.md install.sh Makefile
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vulncore-linux-amd64
           path: vulncore-linux-amd64.zip

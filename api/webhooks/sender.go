@@ -79,13 +79,13 @@ func Send(summary VulnSummary) {
 
 func buildMessage(s VulnSummary) string {
 	return fmt.Sprintf(
-		"🔴 *VulnCore Alert* — Scan completed on `%s`\n"+
+		"*VulnCore Alert* — Scan completed on `%s`\n"+
 			"Scan type: `%s` | Scan ID: `%s`\n\n"+
 			"*Vulnerabilities found:*\n"+
-			"• 🔴 Critical: %d\n"+
-			"• 🟠 High: %d\n"+
-			"• 🟡 Medium: %d\n"+
-			"• 🟢 Low: %d\n"+
+			"• Critical: %d\n"+
+			"• High: %d\n"+
+			"• Medium: %d\n"+
+			"• Low: %d\n"+
 			"*Total: %d*",
 		s.Target, s.ScanType, s.ScanID[:8],
 		s.Critical, s.High, s.Medium, s.Low, s.Total,
