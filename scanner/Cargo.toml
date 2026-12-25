@@ -23,7 +23,7 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 socket2 = "0.5"
-dns-lookup = "2"
+dns-lookup = "4"
 regex = "1"
 chrono = { version = "0.4", features = ["serde"] }
 cli-table = "0.4"
