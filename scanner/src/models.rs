@@ -55,11 +55,12 @@ pub struct Vulnerability {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Severity {
+    // Declared from least to most severe: reports are sorted by this order.
+    Unknown,
     Low,
     Medium,
     High,
     Critical,
-    Unknown,
 }
 
 impl Severity {
@@ -105,6 +106,8 @@ pub struct ScanSummary {
     pub high: usize,
     pub medium: usize,
     pub low: usize,
+    #[serde(default)]
+    pub unknown: usize,
 }
 
 impl ScanOutput {
@@ -128,6 +131,7 @@ impl ScanOutput {
                 high: 0,
                 medium: 0,
                 low: 0,
+                unknown: 0,
             },
         }
     }
@@ -193,6 +197,10 @@ fn build_summary(
             .filter(|v| v.severity == Severity::Medium)
             .count(),
         low: vulns.iter().filter(|v| v.severity == Severity::Low).count(),
+        unknown: vulns
+            .iter()
+            .filter(|v| v.severity == Severity::Unknown)
+            .count(),
     }
 }
 

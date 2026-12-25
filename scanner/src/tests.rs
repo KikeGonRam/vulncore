@@ -1,3 +1,7 @@
+use crate::cve_matcher::{
+    apply_cve_record, merge_duplicates, parse_score, to_vulnerabilities, OsvVuln,
+};
+use crate::distro::Distro;
 use crate::models::{
     Package, PackageManager, PortResult, PortState, ScanOutput, Severity, Vulnerability,
 };
@@ -22,6 +26,7 @@ fn test_severity_ordering() {
     assert!(Severity::Critical > Severity::High);
     assert!(Severity::High > Severity::Medium);
     assert!(Severity::Medium > Severity::Low);
+    assert!(Severity::Low > Severity::Unknown);
 }
 
 #[test]
@@ -130,4 +135,226 @@ fn test_port_state_serialization() {
     let json = serde_json::to_string(&p).unwrap();
     assert!(json.contains("\"open\""));
     assert!(json.contains("443"));
+}
+
+const VECTOR_HIGH: &str = "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H";
+
+fn package(name: &str, version: &str) -> Package {
+    Package {
+        name: name.into(),
+        version: version.into(),
+        arch: None,
+        manager: PackageManager::Dpkg,
+    }
+}
+
+fn record(json: serde_json::Value) -> OsvVuln {
+    serde_json::from_value(json).unwrap()
+}
+
+// Trimmed from the real OSV records of util-linux.
+fn debian_cve() -> OsvVuln {
+    record(serde_json::json!({
+        "id": "DEBIAN-CVE-2024-28085",
+        "details": "wall in util-linux allows escape sequences",
+        "upstream": ["CVE-2024-28085"],
+        "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:L/A:N"}],
+        "affected": [
+            {"package": {"name": "util-linux", "ecosystem": "Debian:13"},
+             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.39.3-11"}]}]},
+            {"package": {"name": "util-linux", "ecosystem": "Debian:12"},
+             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.38.1-5+deb12u1"}]}]}
+        ]
+    }))
+}
+
+fn debian_advisory() -> OsvVuln {
+    record(serde_json::json!({
+        "id": "DSA-5055-1",
+        "summary": "util-linux - security update",
+        "upstream": ["CVE-2021-3995", "CVE-2021-3996", "DEBIAN-CVE-2021-3995", "DEBIAN-CVE-2021-3996"],
+        "affected": [
+            {"package": {"name": "util-linux", "ecosystem": "Debian:11"},
+             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.36.1-8+deb11u1"}]}]}
+        ]
+    }))
+}
+
+#[test]
+fn test_parse_score_reads_cvss_vectors() {
+    assert_eq!(
+        parse_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"),
+        Some(9.8)
+    );
+    assert_eq!(parse_score(VECTOR_HIGH), Some(7.8));
+    assert_eq!(
+        parse_score("CVSS:3.0/AV:L/AC:L/PR:L/UI:N/S:C/C:N/I:H/A:N"),
+        Some(6.5)
+    );
+    assert_eq!(
+        parse_score("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"),
+        Some(9.3)
+    );
+    assert_eq!(parse_score("7.5"), Some(7.5));
+    assert_eq!(parse_score("medium"), None);
+}
+
+#[test]
+fn test_parse_score_reads_v4_with_undefined_metrics() {
+    // Vector of DEBIAN-CVE-2026-76642, exactly as OSV returns it.
+    let vector = "CVSS:4.0/AV:L/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X";
+    assert_eq!(parse_score(vector), Some(8.5));
+}
+
+#[test]
+fn test_debian_cve_gets_severity_plain_id_and_release_fix() {
+    let found = to_vulnerabilities(
+        debian_cve(),
+        &package("util-linux", "2.38.1-5"),
+        "Debian:12",
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].cve_id, "CVE-2024-28085");
+    assert_eq!(found[0].severity, Severity::Low);
+    assert_eq!(found[0].cvss_score, Some(3.3));
+    assert_eq!(found[0].fixed_version.as_deref(), Some("2.38.1-5+deb12u1"));
+}
+
+#[test]
+fn test_fixed_version_ignores_other_releases() {
+    let found = to_vulnerabilities(
+        debian_cve(),
+        &package("util-linux", "2.36.1-8"),
+        "Debian:11",
+    );
+    assert_eq!(found[0].fixed_version, None);
+}
+
+#[test]
+fn test_advisory_becomes_one_entry_per_cve() {
+    let found = to_vulnerabilities(
+        debian_advisory(),
+        &package("util-linux", "2.36.1-8"),
+        "Debian:11",
+    );
+    let ids: Vec<&str> = found.iter().map(|v| v.cve_id.as_str()).collect();
+    assert_eq!(ids, ["CVE-2021-3995", "CVE-2021-3996"]);
+    assert!(found
+        .iter()
+        .all(|v| v.fixed_version.as_deref() == Some("2.36.1-8+deb11u1")));
+}
+
+#[test]
+fn test_grouped_score_is_not_copied_to_each_cve() {
+    let mut grouped = serde_json::json!({
+        "id": "RHSA-2025:0001",
+        "upstream": ["CVE-2025-0001", "CVE-2025-0002"],
+        "severity": [{"type": "CVSS_V3", "score": VECTOR_HIGH}]
+    });
+    let pkg = package("openssl", "3.0.7");
+    let found = to_vulnerabilities(record(grouped.clone()), &pkg, "Red Hat");
+    assert!(found.iter().all(|v| v.cvss_score.is_none()));
+
+    grouped["upstream"] = serde_json::json!(["CVE-2025-0001"]);
+    let found = to_vulnerabilities(record(grouped), &pkg, "Red Hat");
+    assert_eq!(found[0].severity, Severity::High);
+}
+
+#[test]
+fn test_advisory_without_cve_keeps_its_id() {
+    let advisory = record(serde_json::json!({"id": "DSA-1-1", "summary": "tzdata - update"}));
+    let found = to_vulnerabilities(advisory, &package("tzdata", "1"), "Debian:12");
+    assert_eq!(found[0].cve_id, "DSA-1-1");
+    assert_eq!(found[0].severity, Severity::Unknown);
+}
+
+#[test]
+fn test_merge_keeps_score_and_fixed_version() {
+    let pkg = package("util-linux", "2.38.1-5");
+    let advisory = record(serde_json::json!({
+        "id": "DSA-5650-1",
+        "upstream": ["CVE-2024-28085", "DEBIAN-CVE-2024-28085"],
+        "affected": [{"package": {"name": "util-linux", "ecosystem": "Debian:12"},
+                      "ranges": [{"events": [{"introduced": "0"}, {"fixed": "2.38.1-5+deb12u1"}]}]}]
+    }));
+    let mut all = to_vulnerabilities(advisory, &pkg, "Debian:12");
+    all.extend(to_vulnerabilities(debian_advisory(), &pkg, "Debian:12"));
+    all.extend(to_vulnerabilities(debian_cve(), &pkg, "Debian:12"));
+
+    let merged = merge_duplicates(all);
+    assert_eq!(merged.len(), 3);
+    let cve = merged
+        .iter()
+        .find(|v| v.cve_id == "CVE-2024-28085")
+        .unwrap();
+    assert_eq!(cve.severity, Severity::Low);
+    assert!(cve.fixed_version.is_some());
+}
+
+#[test]
+fn test_merge_keeps_same_cve_in_other_package() {
+    let mut all = to_vulnerabilities(debian_cve(), &package("util-linux", "1"), "Debian:12");
+    all.extend(to_vulnerabilities(
+        debian_cve(),
+        &package("bsdutils", "1"),
+        "Debian:12",
+    ));
+    assert_eq!(merge_duplicates(all).len(), 2);
+}
+
+#[test]
+fn test_cve_record_completes_advisory() {
+    let pkg = package("util-linux", "2.36.1-8");
+    let mut found = to_vulnerabilities(debian_advisory(), &pkg, "Debian:11");
+    let cve = record(serde_json::json!({
+        "id": "CVE-2021-3995",
+        "details": "A logic error was found in libmount",
+        "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"}]
+    }));
+    apply_cve_record(&mut found[0], &cve);
+    assert_eq!(found[0].severity, Severity::Medium);
+    assert_eq!(found[0].cvss_score, Some(5.5));
+    assert_eq!(found[0].description, "A logic error was found in libmount");
+}
+
+#[test]
+fn test_summary_counts_unknown() {
+    let pkg = package("util-linux", "2.36.1-8");
+    let found = to_vulnerabilities(debian_advisory(), &pkg, "Debian:11");
+    assert_eq!(ScanOutput::packages(vec![pkg], found).summary.unknown, 2);
+}
+
+#[test]
+fn test_osv_ecosystem_includes_release() {
+    let cases = [
+        (
+            "ID=debian\nVERSION_ID=\"11\"\nVERSION=\"11 (bullseye)\"",
+            PackageManager::Dpkg,
+            "Debian:11",
+        ),
+        (
+            "ID=ubuntu\nVERSION_ID=\"22.04\"\nVERSION=\"22.04.3 LTS\"",
+            PackageManager::Dpkg,
+            "Ubuntu:22.04:LTS",
+        ),
+        (
+            "ID=ubuntu\nVERSION_ID=\"25.10\"\nVERSION=\"25.10\"",
+            PackageManager::Dpkg,
+            "Ubuntu:25.10",
+        ),
+        (
+            "ID=alpine\nVERSION_ID=3.19.1",
+            PackageManager::Apk,
+            "Alpine:v3.19",
+        ),
+        (
+            "ID=debian\nPRETTY_NAME=\"Debian sid\"",
+            PackageManager::Dpkg,
+            "Debian",
+        ),
+        ("", PackageManager::Rpm, "Red Hat"),
+    ];
+    for (os_release, manager, expected) in cases {
+        assert_eq!(Distro::parse(os_release).osv_ecosystem(&manager), expected);
+    }
 }

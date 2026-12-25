@@ -27,6 +27,7 @@ dns-lookup = "2"
 regex = "1"
 chrono = { version = "0.4", features = ["serde"] }
 cli-table = "0.4"
+cvss = "3"
 
 [profile.release]
 opt-level = 3

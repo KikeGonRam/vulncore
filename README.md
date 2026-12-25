@@ -283,6 +283,7 @@ The webhook payload includes the scan target, scan type, session ID, and a break
 | HIGH        | 7.0–8.9    | Urgent review             |
 | MEDIUM      | 4.0–6.9    | Monitor and plan patch    |
 | LOW         | < 4.0      | Informational             |
+| UNKNOWN     | No score   | Review the CVE by hand    |
 
 ---
 
