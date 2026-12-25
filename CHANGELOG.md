@@ -17,6 +17,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Scan scheduling via UI (not just cron)
 - Rate limiting on API endpoints
 
+### Fixed
+- **Severity of OSV results** — CVSS vectors (v2, v3 and v4) are now scored; before, every result was `UNKNOWN`
+- **Advisories already fixed** — Debian, Ubuntu and Alpine packages are matched against the installed release, read from `os-release`
+- **DSA / DLA / USN advisories** — Reported as the CVEs they cover, with the severity of each CVE, and merged with duplicates
+- **CISA KEV and EPSS on Debian** — Results use the plain CVE id, so exploited CVEs are flagged
+- **Fixed version** — Taken from the installed release instead of the first one listed
+
+### Changed
+- Scan summary includes an `unknown` count, and unscored results are listed last
+
 ---
 
 ## [0.5.0] — 2026-03-17

@@ -1,4 +1,5 @@
 mod cve_matcher;
+mod distro;
 mod models;
 mod pkg_reader;
 mod port_scanner;
@@ -209,8 +210,12 @@ fn print_vuln_table(output: &models::ScanOutput) {
         output.summary.total_vulnerabilities
     );
     println!(
-        "Critical: {}, High: {}, Medium: {}, Low: {}",
-        output.summary.critical, output.summary.high, output.summary.medium, output.summary.low
+        "Critical: {}, High: {}, Medium: {}, Low: {}, Unknown: {}",
+        output.summary.critical,
+        output.summary.high,
+        output.summary.medium,
+        output.summary.low,
+        output.summary.unknown
     );
 }
 

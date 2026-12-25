@@ -1,16 +1,21 @@
-use crate::models::{Package, Severity, Vulnerability};
+use crate::distro::Distro;
+use crate::models::{Package, PackageManager, Severity, Vulnerability};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 const OSV_API_BASE: &str = "https://api.osv.dev/v1/query";
+const OSV_VULN_BASE: &str = "https://api.osv.dev/v1/vulns";
+const OSV_LOOKUP_CONCURRENCY: usize = 10;
 const CISA_KEV_URL: &str =
     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 const EPSS_API_BASE: &str = "https://api.first.org/data/v1/epss";
 
 pub struct CveMatcher {
     client: reqwest::Client,
+    distro: Distro,
 }
 
 // OSV API structures
@@ -31,14 +36,16 @@ struct OsvResponse {
     vulns: Option<Vec<OsvVuln>>,
 }
 
-#[derive(Deserialize, Debug)]
-struct OsvVuln {
+#[derive(Deserialize, Debug, Default)]
+pub(crate) struct OsvVuln {
     id: String,
     summary: Option<String>,
     details: Option<String>,
     severity: Option<Vec<OsvSeverity>>,
     references: Option<Vec<OsvReference>>,
     affected: Option<Vec<OsvAffected>>,
+    aliases: Option<Vec<String>>,
+    upstream: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -53,7 +60,14 @@ struct OsvReference {
 
 #[derive(Deserialize, Debug)]
 struct OsvAffected {
+    package: Option<OsvAffectedPackage>,
     ranges: Option<Vec<OsvRange>>,
+}
+
+#[derive(Deserialize, Debug)]
+struct OsvAffectedPackage {
+    name: String,
+    ecosystem: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -104,6 +118,7 @@ impl CveMatcher {
                 .user_agent("VulnCore/0.1")
                 .build()
                 .unwrap(),
+            distro: Distro::detect(),
         }
     }
 
@@ -111,22 +126,30 @@ impl CveMatcher {
         let mut vulnerabilities = Vec::new();
         let exploited_cves = self.fetch_cisa_kev().await.unwrap_or_default();
 
+        if let Some(pkg) = packages.first() {
+            let ecosystem = self.distro.osv_ecosystem(&pkg.manager);
+            info!("Querying OSV ecosystem {}", ecosystem);
+            if matches!(pkg.manager, PackageManager::Dpkg | PackageManager::Apk)
+                && !ecosystem.contains(':')
+            {
+                warn!("Unknown distribution release: results may include advisories already fixed");
+            }
+        }
+
         for pkg in packages {
             match self.query_osv(pkg).await {
-                Ok(mut vulns) => {
-                    for v in &mut vulns {
-                        if exploited_cves.contains(&v.cve_id) {
-                            v.is_exploited = true;
-                        }
-                    }
-                    vulnerabilities.append(&mut vulns)
-                }
+                Ok(mut vulns) => vulnerabilities.append(&mut vulns),
                 Err(e) => warn!("OSV query failed for {}: {}", pkg.name, e),
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
 
-        vulnerabilities.dedup_by(|a, b| a.cve_id == b.cve_id && a.package_name == b.package_name);
+        let mut vulnerabilities = merge_duplicates(vulnerabilities);
+        self.fill_from_cve_records(&mut vulnerabilities).await;
+
+        for v in &mut vulnerabilities {
+            v.is_exploited = exploited_cves.contains(&v.cve_id);
+        }
 
         // Fetch EPSS scores for all discovered CVEs in one or more batches
         if !vulnerabilities.is_empty() {
@@ -162,16 +185,13 @@ impl CveMatcher {
         Ok(exploited)
     }
 
-    async fn fetch_epss_scores(
-        &self,
-        cve_ids: &[String],
-    ) -> Result<std::collections::HashMap<String, f32>> {
+    async fn fetch_epss_scores(&self, cve_ids: &[String]) -> Result<HashMap<String, f32>> {
         if cve_ids.is_empty() {
-            return Ok(std::collections::HashMap::new());
+            return Ok(HashMap::new());
         }
 
         info!("Fetching EPSS scores for {} CVEs...", cve_ids.len());
-        let mut map = std::collections::HashMap::new();
+        let mut map = HashMap::new();
 
         // EPSS API supports comma-separated CVEs
         let chunks = cve_ids.chunks(50); // Process in batches of 50
@@ -196,19 +216,55 @@ impl CveMatcher {
         Ok(map)
     }
 
+    /// Distribution advisories (DSA, DLA, USN...) carry no score of their own, so it is
+    /// taken from the record of each CVE they fix.
+    async fn fill_from_cve_records(&self, vulnerabilities: &mut [Vulnerability]) {
+        let pending: HashSet<String> = vulnerabilities
+            .iter()
+            .filter(|v| needs_cve_record(v))
+            .map(|v| v.cve_id.clone())
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+
+        info!("Fetching {} CVE records from OSV...", pending.len());
+        let mut queue = pending.into_iter();
+        let mut tasks = JoinSet::new();
+        let mut records = HashMap::new();
+        loop {
+            while tasks.len() < OSV_LOOKUP_CONCURRENCY {
+                let Some(cve_id) = queue.next() else { break };
+                let client = self.client.clone();
+                tasks.spawn(async move {
+                    let record = fetch_osv_record(&client, &cve_id).await;
+                    (cve_id, record)
+                });
+            }
+            match tasks.join_next().await {
+                Some(Ok((cve_id, Ok(record)))) => {
+                    records.insert(cve_id, record);
+                }
+                Some(Ok((cve_id, Err(e)))) => warn!("No severity for {}: {}", cve_id, e),
+                Some(Err(e)) => warn!("CVE lookup failed: {}", e),
+                None => break,
+            }
+        }
+
+        for v in vulnerabilities.iter_mut().filter(|v| needs_cve_record(v)) {
+            if let Some(record) = records.get(&v.cve_id) {
+                apply_cve_record(v, record);
+            }
+        }
+    }
+
     async fn query_osv(&self, pkg: &Package) -> Result<Vec<Vulnerability>> {
-        let ecosystem = match pkg.manager {
-            crate::models::PackageManager::Dpkg => "Debian",
-            crate::models::PackageManager::Rpm => "Red Hat",
-            crate::models::PackageManager::Pacman => "Arch Linux",
-            crate::models::PackageManager::Apk => "Alpine",
-            _ => "Linux",
-        };
+        let ecosystem = self.distro.osv_ecosystem(&pkg.manager);
 
         let body = OsvQuery {
             package: OsvPackage {
                 name: pkg.name.clone(),
-                ecosystem: ecosystem.to_string(),
+                ecosystem: ecosystem.clone(),
             },
             version: pkg.version.clone(),
         };
@@ -220,54 +276,160 @@ impl CveMatcher {
         }
 
         let osv: OsvResponse = response.json().await?;
-        let vulns = osv.vulns.unwrap_or_default();
+        Ok(osv
+            .vulns
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|vuln| to_vulnerabilities(vuln, pkg, &ecosystem))
+            .collect())
+    }
+}
 
-        let mut results = Vec::new();
-        for vuln in vulns {
-            let score = vuln
-                .severity
-                .as_ref()
-                .and_then(|s| s.first())
-                .and_then(|s| s.score.as_ref())
-                .and_then(|s| s.parse::<f32>().ok());
+async fn fetch_osv_record(client: &reqwest::Client, id: &str) -> Result<OsvVuln> {
+    let response = client.get(format!("{OSV_VULN_BASE}/{id}")).send().await?;
+    Ok(response.error_for_status()?.json().await?)
+}
 
-            let severity = score.map(Severity::from_cvss).unwrap_or(Severity::Unknown);
+/// Highest score among the CVSS vectors (v2, v3 or v4) of a record.
+/// Vendor ratings such as Ubuntu's "medium" are not CVSS and are skipped.
+fn cvss_score(severity: Option<&[OsvSeverity]>) -> Option<f32> {
+    severity?
+        .iter()
+        .filter_map(|s| parse_score(s.score.as_deref()?))
+        .reduce(f32::max)
+}
 
-            let fixed_version = vuln
-                .affected
-                .as_ref()
-                .and_then(|a| a.first())
-                .and_then(|a| a.ranges.as_ref())
-                .and_then(|r| r.first())
-                .and_then(|r| r.events.as_ref())
-                .and_then(|e| e.iter().find_map(|ev| ev.fixed.clone()));
+pub(crate) fn parse_score(value: &str) -> Option<f32> {
+    value
+        .parse::<cvss::Cvss>()
+        .map(|vector| vector.score() as f32)
+        .or_else(|_| value.parse::<f32>())
+        .ok()
+}
 
-            let references = vuln
-                .references
-                .unwrap_or_default()
-                .into_iter()
-                .map(|r| r.url)
-                .take(5)
-                .collect();
+/// Extracts "CVE-2024-1234" from ids such as "DEBIAN-CVE-2024-1234".
+fn upstream_cve(id: &str) -> Option<&str> {
+    id.find("CVE-").map(|start| &id[start..])
+}
 
-            results.push(Vulnerability {
-                cve_id: vuln.id,
-                package_name: pkg.name.clone(),
-                installed_version: pkg.version.clone(),
-                fixed_version,
-                severity,
-                cvss_score: score,
-                is_exploited: false, // Updated in match_packages
-                exploit_score: None,
-                description: vuln
-                    .details
-                    .or(vuln.summary)
-                    .unwrap_or_else(|| "No description available".to_string()),
-                references,
-                published: None,
-            });
+/// CVEs covered by a record, without repeats. Empty when it names none.
+fn covered_cves(vuln: &OsvVuln) -> Vec<String> {
+    if let Some(cve) = upstream_cve(&vuln.id) {
+        return vec![cve.to_string()];
+    }
+    let mut cves: Vec<String> = [&vuln.upstream, &vuln.aliases]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|id| upstream_cve(id))
+        .map(str::to_string)
+        .collect();
+    cves.sort();
+    cves.dedup();
+    cves
+}
+
+/// Fixed version for the scanned release. Other releases use other version numbers.
+fn fixed_version(vuln: &OsvVuln, pkg: &Package, ecosystem: &str) -> Option<String> {
+    vuln.affected
+        .as_ref()?
+        .iter()
+        .filter(|affected| {
+            affected.package.as_ref().is_some_and(|p| {
+                p.name == pkg.name
+                    && (p.ecosystem == ecosystem
+                        || (!ecosystem.contains(':') && p.ecosystem.starts_with(ecosystem)))
+            })
+        })
+        .flat_map(|affected| affected.ranges.iter().flatten())
+        .flat_map(|range| range.events.iter().flatten())
+        .find_map(|event| event.fixed.clone())
+}
+
+/// Turns an OSV record into one entry per CVE.
+pub(crate) fn to_vulnerabilities(
+    vuln: OsvVuln,
+    pkg: &Package,
+    ecosystem: &str,
+) -> Vec<Vulnerability> {
+    let mut ids = covered_cves(&vuln);
+    if ids.is_empty() {
+        ids.push(vuln.id.clone());
+    }
+
+    // The score of an advisory that groups several CVEs does not describe each of them.
+    let score = if ids.len() == 1 {
+        cvss_score(vuln.severity.as_deref())
+    } else {
+        None
+    };
+    let fixed_version = fixed_version(&vuln, pkg, ecosystem);
+    let references: Vec<String> = vuln
+        .references
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.url)
+        .take(5)
+        .collect();
+    let description = vuln
+        .details
+        .or(vuln.summary)
+        .unwrap_or_else(|| "No description available".to_string());
+
+    ids.into_iter()
+        .map(|cve_id| Vulnerability {
+            cve_id,
+            package_name: pkg.name.clone(),
+            installed_version: pkg.version.clone(),
+            fixed_version: fixed_version.clone(),
+            severity: score.map(Severity::from_cvss).unwrap_or(Severity::Unknown),
+            cvss_score: score,
+            is_exploited: false, // Updated in match_packages
+            exploit_score: None,
+            description: description.clone(),
+            references: references.clone(),
+            published: None,
+        })
+        .collect()
+}
+
+/// Joins the entries that several records give for the same CVE and package.
+/// The one with a score wins, and missing data is taken from the others.
+pub(crate) fn merge_duplicates(vulnerabilities: Vec<Vulnerability>) -> Vec<Vulnerability> {
+    let mut positions: HashMap<(String, String), usize> = HashMap::new();
+    let mut merged: Vec<Vulnerability> = Vec::new();
+
+    for mut vuln in vulnerabilities {
+        let key = (vuln.cve_id.clone(), vuln.package_name.clone());
+        let Some(&position) = positions.get(&key) else {
+            positions.insert(key, merged.len());
+            merged.push(vuln);
+            continue;
+        };
+        let kept = &mut merged[position];
+        if kept.cvss_score.is_none() && vuln.cvss_score.is_some() {
+            std::mem::swap(kept, &mut vuln);
         }
+        if kept.fixed_version.is_none() {
+            kept.fixed_version = vuln.fixed_version;
+        }
+        if kept.references.is_empty() {
+            kept.references = vuln.references;
+        }
+    }
+    merged
+}
 
-        Ok(results)
+fn needs_cve_record(vuln: &Vulnerability) -> bool {
+    vuln.cvss_score.is_none() && vuln.cve_id.starts_with("CVE-")
+}
+
+pub(crate) fn apply_cve_record(vuln: &mut Vulnerability, record: &OsvVuln) {
+    if let Some(score) = cvss_score(record.severity.as_deref()) {
+        vuln.cvss_score = Some(score);
+        vuln.severity = Severity::from_cvss(score);
+    }
+    if let Some(details) = &record.details {
+        vuln.description = details.clone();
     }
 }

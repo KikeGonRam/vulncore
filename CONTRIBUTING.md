@@ -206,6 +206,7 @@ vulncore/
 │       ├── port_scanner.rs     # Async TCP scanner (Tokio + Semaphore)
 │       ├── service_detector.rs # Banner grabbing and service fingerprinting
 │       ├── cve_matcher.rs      # OSV.dev + CISA KEV + EPSS queries
+│       ├── distro.rs           # Installed release, for the OSV ecosystem
 │       ├── pkg_reader.rs       # dpkg / rpm / pacman / apk readers
 │       └── tests.rs            # Unit tests
 │
