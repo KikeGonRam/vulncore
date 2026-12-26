@@ -26,6 +26,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **Libraries on Debian, Ubuntu and Alpine** — Packages are looked up by their source, so `libssl1.1` reports the advisories of `openssl`
 - **False clean reports** — If OSV answers no query, the scanner exits with code 1 and the reason, also shown by the API and the dashboard. Partial failures are counted in `failed_queries`
 - **Docker image** — The scanner is built on the same Debian release as the final image, so it starts
+- **Docker health check** — It used `curl`, which the image does not include, so a working container was marked as unhealthy. The API now checks itself with `vulncore-api healthcheck`
 
 ### Changed
 - Scan summary includes an `unknown` count, and unscored results are listed last

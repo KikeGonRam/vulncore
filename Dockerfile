@@ -3,8 +3,6 @@
 FROM rust:1-slim-bookworm AS rust-builder
 WORKDIR /build
 
-RUN apt-get update -q && apt-get install -y -q pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
-
 COPY scanner/ ./scanner/
 WORKDIR /build/scanner
 RUN cargo build --release
@@ -43,6 +41,6 @@ ENV VULNCORE_ENV=production
 EXPOSE 8080
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-  CMD curl -sf http://localhost:8080/api/health || exit 1
+  CMD ["./vulncore-api", "healthcheck"]
 
 CMD ["./vulncore-api"]
