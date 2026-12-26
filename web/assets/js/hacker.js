@@ -497,6 +497,7 @@ function pollStatus() {
         log('[OK]    SCAN_COMPLETE — FLUSHING_RESULTS', 'green');
         const s = json.summary || {};
         if (s.total_vulnerabilities > 0) log(`[RSLT]  VULNS=${s.total_vulnerabilities}  CRIT=${s.critical||0}  HIGH=${s.high||0}`, 'amber');
+        if (s.failed_queries > 0) log(`[WARN]  INCOMPLETE_REPORT  FAILED_OSV_QUERIES=${s.failed_queries}`, 'amber');
         if (s.open_ports > 0) log(`[RSLT]  OPEN_PORTS=${s.open_ports}`, 'cyan');
         const tag = document.getElementById('scan-status-tag');
         if (tag) { tag.textContent = 'COMPLETE'; tag.style.color='var(--green)'; tag.style.borderColor='rgba(0,230,118,0.4)'; }
@@ -514,6 +515,7 @@ function pollStatus() {
         clearInterval(pollInterval);
         updateProgress(progress, 'EXECUTION_FAILED');
         log('[FATAL] ENGINE_RETURNED_ERROR', 'red');
+        if (json.message) log(`[FATAL] ${json.message}`, 'red');
         setTimeout(async () => {
           document.getElementById('scan-console').style.display='none';
           await loadDashboard(); await loadHistory();

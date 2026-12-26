@@ -92,8 +92,10 @@ async fn main() {
                     let matcher = cve_matcher::CveMatcher::new();
                     let vulns = matcher.match_packages(&pkgs).await;
                     match vulns {
-                        Ok(v) => {
-                            let out = models::ScanOutput::packages(pkgs, v);
+                        Ok(report) => {
+                            let mut out =
+                                models::ScanOutput::packages(pkgs, report.vulnerabilities);
+                            out.summary.failed_queries = report.failed_queries;
                             let json = serde_json::to_string_pretty(&out).unwrap();
                             if let Some(path) = output {
                                 std::fs::write(path, &json).ok();
@@ -126,9 +128,18 @@ async fn main() {
             let packages = reader.read_packages().unwrap_or_default();
 
             let matcher = cve_matcher::CveMatcher::new();
-            let vulns = matcher.match_packages(&packages).await.unwrap_or_default();
+            let (report, failure) = match matcher.match_packages(&packages).await {
+                Ok(report) => (report, None),
+                Err(e) => (cve_matcher::MatchReport::default(), Some(e)),
+            };
 
-            let out = models::ScanOutput::full(ports, services, packages, vulns);
+            let mut out =
+                models::ScanOutput::full(ports, services, packages, report.vulnerabilities);
+            out.summary.failed_queries = report.failed_queries;
+            if failure.is_some() {
+                // Ports are still valid; null means that CVEs were not checked.
+                out.vulnerabilities = None;
+            }
             let json = serde_json::to_string_pretty(&out).unwrap();
             if let Some(path) = output {
                 std::fs::write(path, &json).ok();
@@ -138,12 +149,14 @@ async fn main() {
                 print_vuln_table(&out);
                 print_port_table(&out);
             }
-            Ok(())
+            failure.map_or(Ok(()), Err)
         }
     };
 
     if let Err(e) = result {
-        error!("Scanner error: {}", e);
+        error!("Scanner error: {:#}", e);
+        // Logs go to stdout; the API reads the reason from stderr.
+        eprintln!("Scanner error: {e:#}");
         process::exit(1);
     }
 }
@@ -154,8 +167,17 @@ fn print_vuln_table(output: &models::ScanOutput) {
         None => return,
     };
 
+    let failed = output.summary.failed_queries;
+    if failed > 0 {
+        println!("\n[!] INCOMPLETE REPORT: {failed} OSV queries failed.");
+    }
+
     if vulns.is_empty() {
-        println!("\n[✓] No vulnerabilities found.");
+        if output.summary.total_packages == 0 {
+            println!("\n[!] No packages found: nothing was checked.");
+        } else if failed == 0 {
+            println!("\n[✓] No vulnerabilities found.");
+        }
         return;
     }
 

@@ -1,6 +1,6 @@
 use crate::distro::Distro;
 use crate::models::{Package, PackageManager, Severity, SourcePackage, Vulnerability};
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::task::JoinSet;
@@ -9,6 +9,8 @@ use tracing::{info, warn};
 const OSV_API_BASE: &str = "https://api.osv.dev/v1/query";
 const OSV_VULN_BASE: &str = "https://api.osv.dev/v1/vulns";
 const OSV_LOOKUP_CONCURRENCY: usize = 10;
+/// Without a single answer after these queries, OSV is considered unreachable.
+const OSV_MAX_INITIAL_FAILURES: usize = 3;
 const CISA_KEV_URL: &str =
     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 const EPSS_API_BASE: &str = "https://api.first.org/data/v1/epss";
@@ -16,6 +18,14 @@ const EPSS_API_BASE: &str = "https://api.first.org/data/v1/epss";
 pub struct CveMatcher {
     client: reqwest::Client,
     distro: Distro,
+    osv_url: String,
+}
+
+/// Vulnerabilities found, and how many queries could not be answered.
+#[derive(Debug, Default)]
+pub struct MatchReport {
+    pub vulnerabilities: Vec<Vulnerability>,
+    pub failed_queries: usize,
 }
 
 // OSV API structures
@@ -119,12 +129,23 @@ impl CveMatcher {
                 .build()
                 .unwrap(),
             distro: Distro::detect(),
+            osv_url: OSV_API_BASE.to_string(),
         }
     }
 
-    pub async fn match_packages(&self, packages: &[Package]) -> Result<Vec<Vulnerability>> {
+    #[cfg(test)]
+    pub(crate) fn with_osv_url(url: &str) -> Self {
+        CveMatcher {
+            osv_url: url.to_string(),
+            ..Self::new()
+        }
+    }
+
+    /// Fails when OSV answers no query: an empty report would look like a clean system.
+    pub async fn match_packages(&self, packages: &[Package]) -> Result<MatchReport> {
         let mut vulnerabilities = Vec::new();
-        let exploited_cves = self.fetch_cisa_kev().await.unwrap_or_default();
+        let mut answered = 0;
+        let mut failed_queries = 0;
 
         if let Some(pkg) = packages.first() {
             let ecosystem = self.distro.osv_ecosystem(&pkg.manager);
@@ -136,15 +157,26 @@ impl CveMatcher {
             }
         }
 
-        for (source, built) in group_by_source(packages) {
+        let groups = group_by_source(packages);
+        let max_failures = groups.len().min(OSV_MAX_INITIAL_FAILURES);
+        for (source, built) in groups {
             let ecosystem = self.distro.osv_ecosystem(&built[0].manager);
             match self.query_osv(&source, &ecosystem).await {
-                Ok(records) => vulnerabilities.extend(records.iter().flat_map(|record| {
-                    built
-                        .iter()
-                        .flat_map(|pkg| to_vulnerabilities(record, pkg, &ecosystem))
-                })),
-                Err(e) => warn!("OSV query failed for {}: {}", source.name, e),
+                Ok(records) => {
+                    answered += 1;
+                    vulnerabilities.extend(records.iter().flat_map(|record| {
+                        built
+                            .iter()
+                            .flat_map(|pkg| to_vulnerabilities(record, pkg, &ecosystem))
+                    }));
+                }
+                Err(e) => {
+                    failed_queries += 1;
+                    if answered == 0 && failed_queries >= max_failures {
+                        bail!("could not query OSV, packages were not checked: {e:#}");
+                    }
+                    warn!("OSV query failed for {}: {}", source.name, e);
+                }
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
@@ -152,12 +184,19 @@ impl CveMatcher {
         let mut vulnerabilities = merge_duplicates(vulnerabilities);
         self.fill_from_cve_records(&mut vulnerabilities).await;
 
-        for v in &mut vulnerabilities {
-            v.is_exploited = exploited_cves.contains(&v.cve_id);
-        }
-
-        // Fetch EPSS scores for all discovered CVEs in one or more batches
+        // Exploitation data only matters when there is something to flag.
         if !vulnerabilities.is_empty() {
+            let exploited_cves = self.fetch_cisa_kev().await.unwrap_or_else(|e| {
+                warn!(
+                    "CISA KEV unavailable, exploited CVEs are not flagged: {}",
+                    e
+                );
+                HashSet::new()
+            });
+            for v in &mut vulnerabilities {
+                v.is_exploited = exploited_cves.contains(&v.cve_id);
+            }
+
             let cve_ids: Vec<String> = vulnerabilities.iter().map(|v| v.cve_id.clone()).collect();
             if let Ok(epss_map) = self.fetch_epss_scores(&cve_ids).await {
                 for v in &mut vulnerabilities {
@@ -171,7 +210,10 @@ impl CveMatcher {
         vulnerabilities.sort_by(|a, b| b.severity.cmp(&a.severity));
 
         info!("Found {} vulnerabilities", vulnerabilities.len());
-        Ok(vulnerabilities)
+        Ok(MatchReport {
+            vulnerabilities,
+            failed_queries,
+        })
     }
 
     async fn fetch_cisa_kev(&self) -> Result<HashSet<String>> {
@@ -272,10 +314,12 @@ impl CveMatcher {
             version: source.version.clone(),
         };
 
-        let response = self.client.post(OSV_API_BASE).json(&body).send().await?;
+        let response = self.client.post(&self.osv_url).json(&body).send().await?;
 
         if !response.status().is_success() {
-            return Ok(vec![]);
+            let status = response.status();
+            let detail = response.text().await.unwrap_or_default();
+            bail!("OSV answered {status} for {ecosystem}: {}", detail.trim());
         }
 
         let osv: OsvResponse = response.json().await?;

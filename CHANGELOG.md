@@ -24,6 +24,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **CISA KEV and EPSS on Debian** — Results use the plain CVE id, so exploited CVEs are flagged
 - **Fixed version** — Taken from the installed release instead of the first one listed
 - **Libraries on Debian, Ubuntu and Alpine** — Packages are looked up by their source, so `libssl1.1` reports the advisories of `openssl`
+- **False clean reports** — If OSV answers no query, the scanner exits with code 1 and the reason, also shown by the API and the dashboard. Partial failures are counted in `failed_queries`
 
 ### Changed
 - Scan summary includes an `unknown` count, and unscored results are listed last

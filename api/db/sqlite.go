@@ -18,6 +18,7 @@ type Scan struct {
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `gorm:"index"                      json:"finished_at,omitempty"`
 	ResultJSON string     `gorm:"type:text"                  json:"-"`
+	Error      string     `gorm:"type:text"                  json:"error,omitempty"`
 }
 
 type Vulnerability struct {
