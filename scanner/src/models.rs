@@ -25,6 +25,26 @@ pub struct Package {
     pub version: String,
     pub arch: Option<String>,
     pub manager: PackageManager,
+    /// Source package, when it is known. One source builds several packages:
+    /// `openssl` builds `libssl1.1`, and advisories only name the source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourcePackage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct SourcePackage {
+    pub name: String,
+    pub version: String,
+}
+
+impl Package {
+    /// Name and version under which advisories are published.
+    pub fn advisory_key(&self) -> SourcePackage {
+        self.source.clone().unwrap_or_else(|| SourcePackage {
+            name: self.name.clone(),
+            version: self.version.clone(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,10 +1,11 @@
 use crate::cve_matcher::{
-    apply_cve_record, merge_duplicates, parse_score, to_vulnerabilities, OsvVuln,
+    apply_cve_record, group_by_source, merge_duplicates, parse_score, to_vulnerabilities, OsvVuln,
 };
 use crate::distro::Distro;
 use crate::models::{
     Package, PackageManager, PortResult, PortState, ScanOutput, Severity, Vulnerability,
 };
+use crate::pkg_reader::{parse_apk_list_line, parse_dpkg_line};
 
 #[test]
 fn test_port_scanner_creates() {
@@ -95,6 +96,7 @@ fn test_package_manager_serialization() {
         version: "3.0.2".into(),
         arch: Some("amd64".into()),
         manager: PackageManager::Dpkg,
+        source: None,
     };
     let json = serde_json::to_string(&pkg).unwrap();
     assert!(json.contains("\"dpkg\""));
@@ -145,6 +147,7 @@ fn package(name: &str, version: &str) -> Package {
         version: version.into(),
         arch: None,
         manager: PackageManager::Dpkg,
+        source: None,
     }
 }
 
@@ -209,7 +212,7 @@ fn test_parse_score_reads_v4_with_undefined_metrics() {
 #[test]
 fn test_debian_cve_gets_severity_plain_id_and_release_fix() {
     let found = to_vulnerabilities(
-        debian_cve(),
+        &debian_cve(),
         &package("util-linux", "2.38.1-5"),
         "Debian:12",
     );
@@ -223,7 +226,7 @@ fn test_debian_cve_gets_severity_plain_id_and_release_fix() {
 #[test]
 fn test_fixed_version_ignores_other_releases() {
     let found = to_vulnerabilities(
-        debian_cve(),
+        &debian_cve(),
         &package("util-linux", "2.36.1-8"),
         "Debian:11",
     );
@@ -233,7 +236,7 @@ fn test_fixed_version_ignores_other_releases() {
 #[test]
 fn test_advisory_becomes_one_entry_per_cve() {
     let found = to_vulnerabilities(
-        debian_advisory(),
+        &debian_advisory(),
         &package("util-linux", "2.36.1-8"),
         "Debian:11",
     );
@@ -252,18 +255,18 @@ fn test_grouped_score_is_not_copied_to_each_cve() {
         "severity": [{"type": "CVSS_V3", "score": VECTOR_HIGH}]
     });
     let pkg = package("openssl", "3.0.7");
-    let found = to_vulnerabilities(record(grouped.clone()), &pkg, "Red Hat");
+    let found = to_vulnerabilities(&record(grouped.clone()), &pkg, "Red Hat");
     assert!(found.iter().all(|v| v.cvss_score.is_none()));
 
     grouped["upstream"] = serde_json::json!(["CVE-2025-0001"]);
-    let found = to_vulnerabilities(record(grouped), &pkg, "Red Hat");
+    let found = to_vulnerabilities(&record(grouped), &pkg, "Red Hat");
     assert_eq!(found[0].severity, Severity::High);
 }
 
 #[test]
 fn test_advisory_without_cve_keeps_its_id() {
     let advisory = record(serde_json::json!({"id": "DSA-1-1", "summary": "tzdata - update"}));
-    let found = to_vulnerabilities(advisory, &package("tzdata", "1"), "Debian:12");
+    let found = to_vulnerabilities(&advisory, &package("tzdata", "1"), "Debian:12");
     assert_eq!(found[0].cve_id, "DSA-1-1");
     assert_eq!(found[0].severity, Severity::Unknown);
 }
@@ -277,9 +280,9 @@ fn test_merge_keeps_score_and_fixed_version() {
         "affected": [{"package": {"name": "util-linux", "ecosystem": "Debian:12"},
                       "ranges": [{"events": [{"introduced": "0"}, {"fixed": "2.38.1-5+deb12u1"}]}]}]
     }));
-    let mut all = to_vulnerabilities(advisory, &pkg, "Debian:12");
-    all.extend(to_vulnerabilities(debian_advisory(), &pkg, "Debian:12"));
-    all.extend(to_vulnerabilities(debian_cve(), &pkg, "Debian:12"));
+    let mut all = to_vulnerabilities(&advisory, &pkg, "Debian:12");
+    all.extend(to_vulnerabilities(&debian_advisory(), &pkg, "Debian:12"));
+    all.extend(to_vulnerabilities(&debian_cve(), &pkg, "Debian:12"));
 
     let merged = merge_duplicates(all);
     assert_eq!(merged.len(), 3);
@@ -293,9 +296,9 @@ fn test_merge_keeps_score_and_fixed_version() {
 
 #[test]
 fn test_merge_keeps_same_cve_in_other_package() {
-    let mut all = to_vulnerabilities(debian_cve(), &package("util-linux", "1"), "Debian:12");
+    let mut all = to_vulnerabilities(&debian_cve(), &package("util-linux", "1"), "Debian:12");
     all.extend(to_vulnerabilities(
-        debian_cve(),
+        &debian_cve(),
         &package("bsdutils", "1"),
         "Debian:12",
     ));
@@ -305,7 +308,7 @@ fn test_merge_keeps_same_cve_in_other_package() {
 #[test]
 fn test_cve_record_completes_advisory() {
     let pkg = package("util-linux", "2.36.1-8");
-    let mut found = to_vulnerabilities(debian_advisory(), &pkg, "Debian:11");
+    let mut found = to_vulnerabilities(&debian_advisory(), &pkg, "Debian:11");
     let cve = record(serde_json::json!({
         "id": "CVE-2021-3995",
         "details": "A logic error was found in libmount",
@@ -320,7 +323,7 @@ fn test_cve_record_completes_advisory() {
 #[test]
 fn test_summary_counts_unknown() {
     let pkg = package("util-linux", "2.36.1-8");
-    let found = to_vulnerabilities(debian_advisory(), &pkg, "Debian:11");
+    let found = to_vulnerabilities(&debian_advisory(), &pkg, "Debian:11");
     assert_eq!(ScanOutput::packages(vec![pkg], found).summary.unknown, 2);
 }
 
@@ -357,4 +360,77 @@ fn test_osv_ecosystem_includes_release() {
     for (os_release, manager, expected) in cases {
         assert_eq!(Distro::parse(os_release).osv_ecosystem(&manager), expected);
     }
+}
+
+#[test]
+fn test_dpkg_line_reads_source_package() {
+    let line = "libssl1.1\t1.1.1w-0+deb11u3\tamd64\topenssl\t1.1.1w-0+deb11u3";
+    let pkg = parse_dpkg_line(line).unwrap();
+    assert_eq!(pkg.name, "libssl1.1");
+    assert_eq!(pkg.arch.as_deref(), Some("amd64"));
+    assert_eq!(pkg.advisory_key().name, "openssl");
+}
+
+#[test]
+fn test_dpkg_line_keeps_source_version() {
+    // bsdutils has its own epoch, which its source does not.
+    let line = "bsdutils\t1:2.36.1-8+deb11u2\tamd64\tutil-linux\t2.36.1-8+deb11u2";
+    let pkg = parse_dpkg_line(line).unwrap();
+    assert_eq!(pkg.version, "1:2.36.1-8+deb11u2");
+    assert_eq!(pkg.advisory_key().version, "2.36.1-8+deb11u2");
+}
+
+#[test]
+fn test_dpkg_line_without_source_uses_its_name() {
+    let pkg = parse_dpkg_line("curl\t7.88.1-10\tamd64").unwrap();
+    assert_eq!(pkg.source, None);
+    assert_eq!(pkg.advisory_key().name, "curl");
+    assert!(parse_dpkg_line("").is_none());
+}
+
+#[test]
+fn test_apk_list_line_reads_origin() {
+    let line = "libssl3-3.5.10-r0 x86_64 {openssl} (Apache-2.0) [installed]";
+    let pkg = parse_apk_list_line(line).unwrap();
+    assert_eq!(pkg.name, "libssl3");
+    assert_eq!(pkg.version, "3.5.10-r0");
+    assert_eq!(pkg.advisory_key().name, "openssl");
+
+    let line =
+        "alpine-baselayout-data-3.8.0-r0 x86_64 {alpine-baselayout} (GPL-2.0-only) [installed]";
+    assert_eq!(
+        parse_apk_list_line(line).unwrap().name,
+        "alpine-baselayout-data"
+    );
+}
+
+#[test]
+fn test_library_reports_the_advisories_of_its_source() {
+    let line = "libssl1.1\t1.1.1w-0+deb11u3\tamd64\topenssl\t1.1.1w-0+deb11u3";
+    let library = parse_dpkg_line(line).unwrap();
+    let advisory = record(serde_json::json!({
+        "id": "DLA-1-1",
+        "upstream": ["CVE-2025-9230"],
+        "affected": [{"package": {"name": "openssl", "ecosystem": "Debian:11"},
+                      "ranges": [{"events": [{"introduced": "0"}, {"fixed": "1.1.1w-0+deb11u4"}]}]}]
+    }));
+    let found = to_vulnerabilities(&advisory, &library, "Debian:11");
+    assert_eq!(found[0].package_name, "libssl1.1");
+    assert_eq!(found[0].fixed_version.as_deref(), Some("1.1.1w-0+deb11u4"));
+}
+
+#[test]
+fn test_packages_of_one_source_share_a_query() {
+    let packages: Vec<Package> = [
+        "libssl1.1\t1.1.1w\tamd64\topenssl\t1.1.1w",
+        "curl\t7.88\tamd64\tcurl\t7.88",
+        "openssl\t1.1.1w\tamd64\topenssl\t1.1.1w",
+    ]
+    .iter()
+    .filter_map(|line| parse_dpkg_line(line))
+    .collect();
+    let groups = group_by_source(&packages);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].0.name, "openssl");
+    assert_eq!(groups[0].1.len(), 2);
 }

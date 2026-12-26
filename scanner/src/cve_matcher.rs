@@ -1,5 +1,5 @@
 use crate::distro::Distro;
-use crate::models::{Package, PackageManager, Severity, Vulnerability};
+use crate::models::{Package, PackageManager, Severity, SourcePackage, Vulnerability};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -136,10 +136,15 @@ impl CveMatcher {
             }
         }
 
-        for pkg in packages {
-            match self.query_osv(pkg).await {
-                Ok(mut vulns) => vulnerabilities.append(&mut vulns),
-                Err(e) => warn!("OSV query failed for {}: {}", pkg.name, e),
+        for (source, built) in group_by_source(packages) {
+            let ecosystem = self.distro.osv_ecosystem(&built[0].manager);
+            match self.query_osv(&source, &ecosystem).await {
+                Ok(records) => vulnerabilities.extend(records.iter().flat_map(|record| {
+                    built
+                        .iter()
+                        .flat_map(|pkg| to_vulnerabilities(record, pkg, &ecosystem))
+                })),
+                Err(e) => warn!("OSV query failed for {}: {}", source.name, e),
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
@@ -258,15 +263,13 @@ impl CveMatcher {
         }
     }
 
-    async fn query_osv(&self, pkg: &Package) -> Result<Vec<Vulnerability>> {
-        let ecosystem = self.distro.osv_ecosystem(&pkg.manager);
-
+    async fn query_osv(&self, source: &SourcePackage, ecosystem: &str) -> Result<Vec<OsvVuln>> {
         let body = OsvQuery {
             package: OsvPackage {
-                name: pkg.name.clone(),
-                ecosystem: ecosystem.clone(),
+                name: source.name.clone(),
+                ecosystem: ecosystem.to_string(),
             },
-            version: pkg.version.clone(),
+            version: source.version.clone(),
         };
 
         let response = self.client.post(OSV_API_BASE).json(&body).send().await?;
@@ -276,13 +279,26 @@ impl CveMatcher {
         }
 
         let osv: OsvResponse = response.json().await?;
-        Ok(osv
-            .vulns
-            .unwrap_or_default()
-            .into_iter()
-            .flat_map(|vuln| to_vulnerabilities(vuln, pkg, &ecosystem))
-            .collect())
+        Ok(osv.vulns.unwrap_or_default())
     }
+}
+
+/// Groups the installed packages built from the same source, in reading order.
+/// One query per source covers all of them.
+pub(crate) fn group_by_source(packages: &[Package]) -> Vec<(SourcePackage, Vec<&Package>)> {
+    let mut positions: HashMap<SourcePackage, usize> = HashMap::new();
+    let mut groups: Vec<(SourcePackage, Vec<&Package>)> = Vec::new();
+    for pkg in packages {
+        let key = pkg.advisory_key();
+        match positions.get(&key) {
+            Some(&position) => groups[position].1.push(pkg),
+            None => {
+                positions.insert(key.clone(), groups.len());
+                groups.push((key, vec![pkg]));
+            }
+        }
+    }
+    groups
 }
 
 async fn fetch_osv_record(client: &reqwest::Client, id: &str) -> Result<OsvVuln> {
@@ -331,12 +347,13 @@ fn covered_cves(vuln: &OsvVuln) -> Vec<String> {
 
 /// Fixed version for the scanned release. Other releases use other version numbers.
 fn fixed_version(vuln: &OsvVuln, pkg: &Package, ecosystem: &str) -> Option<String> {
+    let source = pkg.advisory_key().name;
     vuln.affected
         .as_ref()?
         .iter()
         .filter(|affected| {
             affected.package.as_ref().is_some_and(|p| {
-                p.name == pkg.name
+                p.name == source
                     && (p.ecosystem == ecosystem
                         || (!ecosystem.contains(':') && p.ecosystem.starts_with(ecosystem)))
             })
@@ -346,13 +363,13 @@ fn fixed_version(vuln: &OsvVuln, pkg: &Package, ecosystem: &str) -> Option<Strin
         .find_map(|event| event.fixed.clone())
 }
 
-/// Turns an OSV record into one entry per CVE.
+/// Turns an OSV record into one entry per CVE for an installed package.
 pub(crate) fn to_vulnerabilities(
-    vuln: OsvVuln,
+    vuln: &OsvVuln,
     pkg: &Package,
     ecosystem: &str,
 ) -> Vec<Vulnerability> {
-    let mut ids = covered_cves(&vuln);
+    let mut ids = covered_cves(vuln);
     if ids.is_empty() {
         ids.push(vuln.id.clone());
     }
@@ -363,17 +380,18 @@ pub(crate) fn to_vulnerabilities(
     } else {
         None
     };
-    let fixed_version = fixed_version(&vuln, pkg, ecosystem);
+    let fixed_version = fixed_version(vuln, pkg, ecosystem);
     let references: Vec<String> = vuln
         .references
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| r.url)
+        .iter()
+        .flatten()
+        .map(|r| r.url.clone())
         .take(5)
         .collect();
     let description = vuln
         .details
-        .or(vuln.summary)
+        .clone()
+        .or_else(|| vuln.summary.clone())
         .unwrap_or_else(|| "No description available".to_string());
 
     ids.into_iter()
