@@ -1,5 +1,6 @@
 # ── Stage 1: Rust scanner ────────────────────────────
-FROM rust:1-slim AS rust-builder
+# Same Debian release as the final image: a newer glibc would keep the scanner from starting.
+FROM rust:1-slim-bookworm AS rust-builder
 WORKDIR /build
 
 RUN apt-get update -q && apt-get install -y -q pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
