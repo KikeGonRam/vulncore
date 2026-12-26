@@ -101,6 +101,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build image
         run: docker build -t vulncore:ci .
+      - name: Scan the image packages with its own scanner
+        run: docker run --rm --entrypoint ./vulncore-scanner vulncore:ci packages
+      - name: Fail with a clear reason without CA certificates
+        run: |
+          code=0
+          docker run --rm --tmpfs /etc/ssl --entrypoint ./vulncore-scanner vulncore:ci packages 2> error.txt || code=$?
+          cat error.txt
+          test "$code" -eq 1
+          grep -q "packages were not checked" error.txt
 
   # ── Release Package ───────────────────────────────────────
   package:

@@ -1,6 +1,6 @@
 use crate::distro::Distro;
 use crate::models::{Package, PackageManager, Severity, SourcePackage, Vulnerability};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::task::JoinSet;
@@ -114,30 +114,30 @@ struct EpssData {
     epss: String,
 }
 
-impl Default for CveMatcher {
-    fn default() -> Self {
-        Self::new()
-    }
+/// Matches packages against OSV, reporting setup and query failures alike.
+pub async fn check(packages: &[Package]) -> Result<MatchReport> {
+    CveMatcher::new()?.match_packages(packages).await
 }
 
 impl CveMatcher {
-    pub fn new() -> Self {
-        CveMatcher {
+    /// Fails when the system has no CA certificates to verify OSV with.
+    pub fn new() -> Result<Self> {
+        Ok(CveMatcher {
             client: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .user_agent("VulnCore/0.1")
                 .build()
-                .unwrap(),
+                .context("could not prepare the OSV connection, packages were not checked")?,
             distro: Distro::detect(),
             osv_url: OSV_API_BASE.to_string(),
-        }
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn with_osv_url(url: &str) -> Self {
         CveMatcher {
             osv_url: url.to_string(),
-            ..Self::new()
+            ..Self::new().unwrap()
         }
     }
 

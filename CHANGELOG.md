@@ -25,9 +25,12 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **Fixed version** — Taken from the installed release instead of the first one listed
 - **Libraries on Debian, Ubuntu and Alpine** — Packages are looked up by their source, so `libssl1.1` reports the advisories of `openssl`
 - **False clean reports** — If OSV answers no query, the scanner exits with code 1 and the reason, also shown by the API and the dashboard. Partial failures are counted in `failed_queries`
+- **Docker image** — The scanner is built on the same Debian release as the final image, so it starts
 
 ### Changed
 - Scan summary includes an `unknown` count, and unscored results are listed last
+- Dependencies: `reqwest` 0.13 (TLS through rustls instead of OpenSSL), `cli-table` 0.6 and Go 1.27 in the Docker image. Unused `socket2` and `dns-lookup` were removed
+- CI runs the scanner inside the Docker image, not only the build
 
 ---
 

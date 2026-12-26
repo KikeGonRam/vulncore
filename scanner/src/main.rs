@@ -89,8 +89,7 @@ async fn main() {
             match packages {
                 Ok(pkgs) => {
                     info!("Found {} packages, matching CVEs...", pkgs.len());
-                    let matcher = cve_matcher::CveMatcher::new();
-                    let vulns = matcher.match_packages(&pkgs).await;
+                    let vulns = cve_matcher::check(&pkgs).await;
                     match vulns {
                         Ok(report) => {
                             let mut out =
@@ -127,8 +126,7 @@ async fn main() {
             let reader = pkg_reader::PackageReader::new();
             let packages = reader.read_packages().unwrap_or_default();
 
-            let matcher = cve_matcher::CveMatcher::new();
-            let (report, failure) = match matcher.match_packages(&packages).await {
+            let (report, failure) = match cve_matcher::check(&packages).await {
                 Ok(report) => (report, None),
                 Err(e) => (cve_matcher::MatchReport::default(), Some(e)),
             };
