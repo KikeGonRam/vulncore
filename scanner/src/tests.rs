@@ -1,5 +1,6 @@
 use crate::cve_matcher::{
-    apply_cve_record, group_by_source, merge_duplicates, parse_score, to_vulnerabilities, OsvVuln,
+    apply_cve_record, group_by_source, merge_duplicates, parse_score, to_vulnerabilities,
+    CveMatcher, OsvVuln,
 };
 use crate::distro::Distro;
 use crate::models::{
@@ -433,4 +434,52 @@ fn test_packages_of_one_source_share_a_query() {
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[0].0.name, "openssl");
     assert_eq!(groups[0].1.len(), 2);
+}
+
+/// Local server that answers each connection with the next response, then closes.
+async fn osv_server(responses: Vec<&'static str>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        for response in responses {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).await;
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    url
+}
+
+const OSV_BAD_REQUEST: &str =
+    "HTTP/1.1 400 Bad Request\r\nContent-Length: 17\r\nConnection: close\r\n\r\ninvalid ecosystem";
+const OSV_NO_RESULTS: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+
+#[tokio::test]
+async fn test_unreachable_osv_is_an_error() {
+    let matcher = CveMatcher::with_osv_url("http://127.0.0.1:1");
+    let packages: Vec<Package> = (0..50).map(|i| package(&format!("p{i}"), "1")).collect();
+    let started = std::time::Instant::now();
+    let error = matcher.match_packages(&packages).await.unwrap_err();
+    assert!(error.to_string().contains("packages were not checked"));
+    // It gives up early instead of trying every package.
+    assert!(started.elapsed().as_secs() < 20);
+}
+
+#[tokio::test]
+async fn test_rejected_query_is_an_error_with_its_reason() {
+    let matcher = CveMatcher::with_osv_url(&osv_server(vec![OSV_BAD_REQUEST]).await);
+    let error = matcher.match_packages(&[package("bash", "5.2")]).await;
+    assert!(error.unwrap_err().to_string().contains("invalid ecosystem"));
+}
+
+#[tokio::test]
+async fn test_partial_failure_is_counted() {
+    let url = osv_server(vec![OSV_NO_RESULTS, OSV_BAD_REQUEST]).await;
+    let packages = [package("bash", "5.2"), package("curl", "8")];
+    let report = CveMatcher::with_osv_url(&url)
+        .match_packages(&packages)
+        .await;
+    assert_eq!(report.unwrap().failed_queries, 1);
 }

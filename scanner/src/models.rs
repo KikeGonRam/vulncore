@@ -128,6 +128,9 @@ pub struct ScanSummary {
     pub low: usize,
     #[serde(default)]
     pub unknown: usize,
+    /// OSV queries without an answer. Above zero, the report is incomplete.
+    #[serde(default)]
+    pub failed_queries: usize,
 }
 
 impl ScanOutput {
@@ -152,6 +155,7 @@ impl ScanOutput {
                 medium: 0,
                 low: 0,
                 unknown: 0,
+                failed_queries: 0,
             },
         }
     }
@@ -221,6 +225,7 @@ fn build_summary(
             .iter()
             .filter(|v| v.severity == Severity::Unknown)
             .count(),
+        failed_queries: 0,
     }
 }
 

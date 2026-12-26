@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -72,6 +73,8 @@ type ScanSummary struct {
 	High                 int `json:"high"`
 	Medium               int `json:"medium"`
 	Low                  int `json:"low"`
+	Unknown              int `json:"unknown"`
+	FailedQueries        int `json:"failed_queries"`
 }
 
 type ScanOutput struct {
@@ -125,7 +128,7 @@ func runScanner(args []string, timeout time.Duration) (*ScanOutput, error) {
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			return nil, fmt.Errorf("scanner exited with code %d: %s",
-				exitErr.ExitCode(), string(exitErr.Stderr))
+				exitErr.ExitCode(), strings.TrimSpace(string(exitErr.Stderr)))
 		}
 		return nil, fmt.Errorf("failed to run scanner: %w", err)
 	}

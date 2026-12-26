@@ -149,3 +149,19 @@ func TestGetHistory_Empty(t *testing.T) {
 		t.Errorf("Expected 200, got %d", w.Code)
 	}
 }
+
+func TestGetScanStatus_ReturnsFailureReason(t *testing.T) {
+	r, database := setupRouter(t)
+	reason := "scanner exited with code 1: could not query OSV"
+	database.Create(&db.Scan{ID: "failed-scan", ScanType: "packages", Status: "error", Error: reason})
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("GET", "/api/scan/failed-scan/status", nil)
+	r.ServeHTTP(w, req)
+
+	var body map[string]interface{}
+	json.NewDecoder(w.Body).Decode(&body)
+	if body["status"] != "error" || body["message"] != reason {
+		t.Errorf("Expected the failure reason, got %v", body)
+	}
+}

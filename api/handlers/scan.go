@@ -81,6 +81,7 @@ func (h *ScanHandler) executeScan(scanID, target, portRange, scanType string) {
 	if err != nil {
 		h.db.Model(&db.Scan{}).Where("id = ?", scanID).Updates(map[string]interface{}{
 			"status":      "error",
+			"error":       err.Error(),
 			"finished_at": &finished,
 		})
 		return
@@ -177,6 +178,9 @@ func (h *ScanHandler) GetScanStatus(c *gin.Context) {
 		"scan_type":  scan.ScanType,
 		"target":     scan.Target,
 		"started_at": scan.StartedAt,
+	}
+	if scan.Error != "" {
+		resp["message"] = scan.Error
 	}
 	if scan.FinishedAt != nil {
 		resp["finished_at"] = scan.FinishedAt
