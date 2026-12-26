@@ -22,7 +22,7 @@ services:
       # ── Defaults ─────────────────────────
       VULNCORE_DEFAULT_TARGET: "127.0.0.1"
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/health"]
+      test: ["CMD", "./vulncore-api", "healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3

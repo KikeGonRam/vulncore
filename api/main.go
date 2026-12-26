@@ -34,6 +34,13 @@ func dbPath() string {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		if err := checkHealth("http://127.0.0.1:" + serverPort() + "/api/health"); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
 	database, err := db.Init(dbPath())
 	if err != nil {
 		log.Fatalf("Failed to initialize database: %v", err)
@@ -112,10 +119,7 @@ func main() {
 	sched.Start()
 	defer sched.Stop()
 
-	port := os.Getenv("VULNCORE_PORT")
-	if port == "" {
-		port = "8080"
-	}
+	port := serverPort()
 
 	log.Printf("VulnCore running on http://0.0.0.0:%s", port)
 

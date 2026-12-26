@@ -20,7 +20,7 @@ RUN CGO_ENABLED=1 GOOS=linux go build -ldflags="-s -w" -o vulncore-api .
 # ── Stage 3: Final image ─────────────────────────────
 FROM debian:bookworm-slim AS final
 
-RUN apt-get update -q && apt-get install -y -q ca-certificates curl sqlite3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -q && apt-get install -y -q ca-certificates sqlite3 && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -41,6 +41,6 @@ ENV VULNCORE_ENV=production
 EXPOSE 8080
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-  CMD curl -sf http://localhost:8080/api/health || exit 1
+  CMD ["./vulncore-api", "healthcheck"]
 
 CMD ["./vulncore-api"]
