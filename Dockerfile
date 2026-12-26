@@ -3,8 +3,6 @@
 FROM rust:1-slim-bookworm AS rust-builder
 WORKDIR /build
 
-RUN apt-get update -q && apt-get install -y -q pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
-
 COPY scanner/ ./scanner/
 WORKDIR /build/scanner
 RUN cargo build --release
@@ -22,7 +20,7 @@ RUN CGO_ENABLED=1 GOOS=linux go build -ldflags="-s -w" -o vulncore-api .
 # ── Stage 3: Final image ─────────────────────────────
 FROM debian:bookworm-slim AS final
 
-RUN apt-get update -q && apt-get install -y -q ca-certificates sqlite3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -q && apt-get install -y -q ca-certificates curl sqlite3 && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

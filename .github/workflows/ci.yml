@@ -110,6 +110,18 @@ jobs:
           cat error.txt
           test "$code" -eq 1
           grep -q "packages were not checked" error.txt
+      - name: Wait for the container to be healthy
+        run: |
+          docker run -d --name vulncore --health-interval 2s vulncore:ci
+          for _ in $(seq 1 30); do
+            state=$(docker inspect --format '{{.State.Health.Status}}' vulncore)
+            echo "$state"
+            [ "$state" = healthy ] && exit 0
+            sleep 2
+          done
+          docker inspect --format '{{json .State.Health}}' vulncore
+          docker logs vulncore
+          exit 1
 
   # ── Release Package ───────────────────────────────────────
   package:
