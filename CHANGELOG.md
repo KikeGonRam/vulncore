@@ -28,6 +28,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Changed
 - Scan summary includes an `unknown` count, and unscored results are listed last
+- Dependencies: `reqwest` 0.13 (TLS through rustls instead of OpenSSL), `cli-table` 0.6 and Go 1.27 in the Docker image. Unused `socket2` and `dns-lookup` were removed
+- CI runs the scanner inside the Docker image, not only the build
 
 ---
 
