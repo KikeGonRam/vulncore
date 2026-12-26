@@ -23,6 +23,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **DSA / DLA / USN advisories** — Reported as the CVEs they cover, with the severity of each CVE, and merged with duplicates
 - **CISA KEV and EPSS on Debian** — Results use the plain CVE id, so exploited CVEs are flagged
 - **Fixed version** — Taken from the installed release instead of the first one listed
+- **Libraries on Debian, Ubuntu and Alpine** — Packages are looked up by their source, so `libssl1.1` reports the advisories of `openssl`
 
 ### Changed
 - Scan summary includes an `unknown` count, and unscored results are listed last

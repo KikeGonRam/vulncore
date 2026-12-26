@@ -1,4 +1,4 @@
-use crate::models::{Package, PackageManager};
+use crate::models::{Package, PackageManager, SourcePackage};
 use anyhow::Result;
 use std::process::Command;
 use tracing::{info, warn};
@@ -41,7 +41,10 @@ impl PackageReader {
 
     fn read_dpkg(&self) -> Result<Vec<Package>> {
         let output = Command::new("dpkg-query")
-            .args(["-W", "-f=${Package}\\t${Version}\\t${Architecture}\\n"])
+            .args([
+                "-W",
+                "-f=${Package}\\t${Version}\\t${Architecture}\\t${source:Package}\\t${source:Version}\\n",
+            ])
             .output()?;
 
         if !output.status.success() {
@@ -49,21 +52,7 @@ impl PackageReader {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut packages = Vec::new();
-
-        for line in stdout.lines() {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 2 {
-                packages.push(Package {
-                    name: parts[0].trim().to_string(),
-                    version: parts[1].trim().to_string(),
-                    arch: parts.get(2).map(|a| a.trim().to_string()),
-                    manager: PackageManager::Dpkg,
-                });
-            }
-        }
-
-        Ok(packages)
+        Ok(stdout.lines().filter_map(parse_dpkg_line).collect())
     }
 
     fn read_rpm(&self) -> Result<Vec<Package>> {
@@ -90,6 +79,7 @@ impl PackageReader {
                     version: parts[1].trim().to_string(),
                     arch: parts.get(2).map(|a| a.trim().to_string()),
                     manager: PackageManager::Rpm,
+                    source: None,
                 });
             }
         }
@@ -115,6 +105,7 @@ impl PackageReader {
                     version: parts[1].trim().to_string(),
                     arch: None,
                     manager: PackageManager::Pacman,
+                    source: None,
                 });
             }
         }
@@ -123,29 +114,59 @@ impl PackageReader {
     }
 
     fn read_apk(&self) -> Result<Vec<Package>> {
-        let output = Command::new("apk").args(["info", "-v"]).output()?;
+        let output = Command::new("apk").args(["list", "--installed"]).output()?;
 
         if !output.status.success() {
             return Err(anyhow::anyhow!("apk query failed"));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut packages = Vec::new();
-
-        for line in stdout.lines() {
-            // format: name-version-release
-            if let Some((name, version)) = parse_apk_line(line) {
-                packages.push(Package {
-                    name,
-                    version,
-                    arch: None,
-                    manager: PackageManager::Apk,
-                });
-            }
-        }
-
-        Ok(packages)
+        Ok(stdout.lines().filter_map(parse_apk_list_line).collect())
     }
+}
+
+/// Format: name, version, arch, source name and source version, split by tabs.
+pub(crate) fn parse_dpkg_line(line: &str) -> Option<Package> {
+    let parts: Vec<&str> = line.split('\t').map(str::trim).collect();
+    let (name, version) = (*parts.first()?, *parts.get(1)?);
+    let source = match (parts.get(3), parts.get(4)) {
+        (Some(name), Some(version)) if !name.is_empty() && !version.is_empty() => {
+            Some(SourcePackage {
+                name: name.to_string(),
+                version: version.to_string(),
+            })
+        }
+        _ => None,
+    };
+    Some(Package {
+        name: name.to_string(),
+        version: version.to_string(),
+        arch: parts.get(2).map(|a| a.to_string()),
+        manager: PackageManager::Dpkg,
+        source,
+    })
+}
+
+/// Format: `libssl3-3.5.10-r0 x86_64 {openssl} (Apache-2.0) [installed]`.
+/// The name in braces is the source package, which shares the version.
+pub(crate) fn parse_apk_list_line(line: &str) -> Option<Package> {
+    let mut fields = line.split_whitespace();
+    let (name, version) = parse_apk_line(fields.next()?)?;
+    let arch = fields.next().map(str::to_string);
+    let source = fields
+        .next()
+        .and_then(|field| field.strip_prefix('{')?.strip_suffix('}'))
+        .map(|source| SourcePackage {
+            name: source.to_string(),
+            version: version.clone(),
+        });
+    Some(Package {
+        name,
+        version,
+        arch,
+        manager: PackageManager::Apk,
+        source,
+    })
 }
 
 fn parse_apk_line(line: &str) -> Option<(String, String)> {
