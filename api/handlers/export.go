@@ -34,8 +34,20 @@ type ExportSummary struct {
 	High       int `json:"high"`
 	Medium     int `json:"medium"`
 	Low        int `json:"low"`
+	Unknown    int `json:"unknown"`
 	OpenPorts  int `json:"open_ports"`
 	Packages   int `json:"total_packages"`
+}
+
+func csvSafe(s string) string {
+	if len(s) == 0 {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
 }
 
 // ExportLastReport exporta el último reporte en JSON o CSV.
@@ -59,7 +71,7 @@ func (h *ExportHandler) ExportLastReport(c *gin.Context) {
 	h.db.Where("scan_id = ? AND state = ?", scan.ID, "open").Find(&ports)
 	h.db.Where("scan_id = ?", scan.ID).Find(&pkgs)
 
-	crit, high, med, low := 0, 0, 0, 0
+	crit, high, med, low, unknown := 0, 0, 0, 0, 0
 	for _, v := range vulns {
 		switch v.Severity {
 		case "CRITICAL":
@@ -70,6 +82,8 @@ func (h *ExportHandler) ExportLastReport(c *gin.Context) {
 			med++
 		case "LOW":
 			low++
+		default:
+			unknown++
 		}
 	}
 
@@ -82,6 +96,7 @@ func (h *ExportHandler) ExportLastReport(c *gin.Context) {
 			High:       high,
 			Medium:     med,
 			Low:        low,
+			Unknown:    unknown,
 			OpenPorts:  len(ports),
 			Packages:   len(pkgs),
 		},
@@ -106,7 +121,7 @@ func (h *ExportHandler) exportJSON(c *gin.Context, report ExportReport, filename
 	c.Header("Content-Type", "application/json")
 	enc := json.NewEncoder(c.Writer)
 	enc.SetIndent("", "  ")
-	enc.Encode(report)
+	_ = enc.Encode(report)
 }
 
 func (h *ExportHandler) exportCSV(c *gin.Context, report ExportReport, filename string) {
@@ -116,17 +131,17 @@ func (h *ExportHandler) exportCSV(c *gin.Context, report ExportReport, filename 
 	w := csv.NewWriter(c.Writer)
 	defer w.Flush()
 
-	w.Write([]string{"cve_id", "package_name", "installed_version", "fixed_version", "severity", "cvss_score", "is_exploited", "description"})
+	_ = w.Write([]string{"cve_id", "package_name", "installed_version", "fixed_version", "severity", "cvss_score", "is_exploited", "description"})
 	for _, v := range report.Vulnerabilities {
-		w.Write([]string{
-			v.CveID,
-			v.PackageName,
-			v.InstalledVersion,
-			v.FixedVersion,
-			v.Severity,
+		_ = w.Write([]string{
+			csvSafe(v.CveID),
+			csvSafe(v.PackageName),
+			csvSafe(v.InstalledVersion),
+			csvSafe(v.FixedVersion),
+			csvSafe(v.Severity),
 			fmt.Sprintf("%.1f", v.CvssScore),
 			fmt.Sprintf("%v", v.IsExploited),
-			v.Description,
+			csvSafe(v.Description),
 		})
 	}
 }

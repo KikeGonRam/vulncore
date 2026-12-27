@@ -6,21 +6,30 @@ services:
     container_name: vulncore
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - vulncore-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
     environment:
       VULNCORE_ENV: production
       VULNCORE_PORT: "8080"
-      # ── Auth (REQUIRED — change these) ──
-      VULNCORE_USERNAME: admin
-      VULNCORE_PASSWORD: changeme123
-      VULNCORE_SECRET:   super-secret-key-change-this
+      # ── Auth (REQUIRED — set via .env or shell) ──
+      VULNCORE_USERNAME: ${VULNCORE_USERNAME:-admin}
+      VULNCORE_PASSWORD: ${VULNCORE_PASSWORD:?Set VULNCORE_PASSWORD}
+      VULNCORE_SECRET: ${VULNCORE_SECRET:?Set VULNCORE_SECRET}
       # ── Webhook (optional) ───────────────
-      VULNCORE_WEBHOOK_URL: ""
-      VULNCORE_WEBHOOK_MIN_SEVERITY: CRITICAL
+      VULNCORE_WEBHOOK_URL: ${VULNCORE_WEBHOOK_URL:-}
+      VULNCORE_WEBHOOK_MIN_SEVERITY: ${VULNCORE_WEBHOOK_MIN_SEVERITY:-CRITICAL}
       # ── Defaults ─────────────────────────
-      VULNCORE_DEFAULT_TARGET: "127.0.0.1"
+      VULNCORE_DEFAULT_TARGET: ${VULNCORE_DEFAULT_TARGET:-127.0.0.1}
     healthcheck:
       test: ["CMD", "./vulncore-api", "healthcheck"]
       interval: 30s

@@ -18,6 +18,7 @@ type VulnSummary struct {
 	High     int
 	Medium   int
 	Low      int
+	Unknown  int
 	Total    int
 	ScanType string
 }
@@ -37,13 +38,18 @@ func Send(summary VulnSummary) {
 
 	shouldSend := false
 	switch strings.ToUpper(minSev) {
-	case "LOW":
+	case "UNKNOWN":
 		shouldSend = summary.Total > 0
+	case "LOW":
+		shouldSend = summary.Critical+summary.High+summary.Medium+summary.Low > 0
 	case "MEDIUM":
 		shouldSend = summary.Critical+summary.High+summary.Medium > 0
 	case "HIGH":
 		shouldSend = summary.Critical+summary.High > 0
 	case "CRITICAL":
+		shouldSend = summary.Critical > 0
+	default:
+		log.Printf("[webhook] unrecognized VULNCORE_WEBHOOK_MIN_SEVERITY=%q, defaulting to CRITICAL", minSev)
 		shouldSend = summary.Critical > 0
 	}
 
@@ -66,7 +72,11 @@ func Send(summary VulnSummary) {
 		}
 	}
 
-	body, _ := json.Marshal(payload)
+	body, err := json.Marshal(payload)
+	if err != nil {
+		log.Printf("[webhook] marshal error: %v", err)
+		return
+	}
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Post(url, "application/json", bytes.NewReader(body))
 	if err != nil {
@@ -75,6 +85,13 @@ func Send(summary VulnSummary) {
 	}
 	defer resp.Body.Close()
 	log.Printf("[webhook] sent — status %d", resp.StatusCode)
+}
+
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 func buildMessage(s VulnSummary) string {
@@ -86,8 +103,9 @@ func buildMessage(s VulnSummary) string {
 			"• High: %d\n"+
 			"• Medium: %d\n"+
 			"• Low: %d\n"+
+			"• Unknown: %d\n"+
 			"*Total: %d*",
-		s.Target, s.ScanType, s.ScanID[:8],
-		s.Critical, s.High, s.Medium, s.Low, s.Total,
+		s.Target, s.ScanType, shortID(s.ScanID),
+		s.Critical, s.High, s.Medium, s.Low, s.Unknown, s.Total,
 	)
 }
