@@ -165,3 +165,109 @@ func TestGetScanStatus_ReturnsFailureReason(t *testing.T) {
 		t.Errorf("Expected the failure reason, got %v", body)
 	}
 }
+
+func TestGetDashboardStats_LatestScanAndMaxSeverity(t *testing.T) {
+	r, database := setupRouter(t)
+	now := "2026-12-27T00:00:00Z"
+	database.Exec(`INSERT INTO scans (id, target, scan_type, status, started_at, finished_at, created_at, updated_at) VALUES (?, '127.0.0.1', 'packages', 'done', ?, '2026-12-26T00:00:00Z', ?, ?)`, "scan-old", now, now, now)
+	database.Exec(`INSERT INTO scans (id, target, scan_type, status, started_at, finished_at, created_at, updated_at) VALUES (?, '127.0.0.1', 'packages', 'done', ?, '2026-12-27T00:00:00Z', ?, ?)`, "scan-new", now, now, now)
+
+	database.Create(&db.Vulnerability{ScanID: "scan-old", CveID: "CVE-OLD-1", PackageName: "oldpkg", Severity: "HIGH"})
+	database.Create(&db.Vulnerability{ScanID: "scan-new", CveID: "CVE-1", PackageName: "openssl", Severity: "LOW"})
+	database.Create(&db.Vulnerability{ScanID: "scan-new", CveID: "CVE-2", PackageName: "openssl", Severity: "CRITICAL"})
+	database.Create(&db.Vulnerability{ScanID: "scan-new", CveID: "CVE-3", PackageName: "openssl", Severity: "UNKNOWN"})
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest(http.MethodGet, "/api/dashboard/stats", nil)
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d", w.Code)
+	}
+	var stats handlers.DashboardStats
+	if err := json.NewDecoder(w.Body).Decode(&stats); err != nil {
+		t.Fatalf("Decode error: %v", err)
+	}
+	if stats.TotalScans != 2 {
+		t.Errorf("Expected total_scans=2, got %d", stats.TotalScans)
+	}
+	if stats.TotalVulnerabilities != 3 {
+		t.Errorf("Expected latest-scan total_vulnerabilities=3, got %d", stats.TotalVulnerabilities)
+	}
+	if stats.SeverityBreakdown["UNKNOWN"] != 1 {
+		t.Errorf("Expected UNKNOWN=1, got %v", stats.SeverityBreakdown)
+	}
+	if len(stats.TopVulnerablePackages) != 1 || stats.TopVulnerablePackages[0].MaxSeverity != "CRITICAL" {
+		t.Errorf("Expected openssl max_severity=CRITICAL, got %+v", stats.TopVulnerablePackages)
+	}
+}
+
+func TestRunFullScan_RejectsInvalidInputs(t *testing.T) {
+	r, _ := setupRouter(t)
+	cases := []string{
+		`{"target":"--format=json","port_range":"1-100"}`,
+		`{"target":"127.0.0.1","port_range":"100-10"}`,
+		`{"target":"127.0.0.1","port_range":"1-100","scan_type":"invalid"}`,
+	}
+	for _, body := range cases {
+		w := httptest.NewRecorder()
+		req, _ := http.NewRequest(http.MethodPost, "/api/scan/full", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("Expected 400 for payload %s, got %d", body, w.Code)
+		}
+	}
+}
+
+func TestAuthLogin_RateLimitingAndSuccessReset(t *testing.T) {
+	t.Setenv("VULNCORE_USERNAME", "admin")
+	t.Setenv("VULNCORE_PASSWORD", "strong-test-pass")
+	t.Setenv("VULNCORE_SECRET", "test-secret-value-at-least-32-bytes!!")
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	authHandler := handlers.NewAuthHandler()
+	r.POST("/api/auth/login", authHandler.Login)
+
+	for i := 0; i < 10; i++ {
+		w := httptest.NewRecorder()
+		req, _ := http.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"username":"admin","password":"wrong"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "203.0.113.10:1234"
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401, got %d", i+1, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"username":"admin","password":"strong-test-pass"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "203.0.113.10:1234"
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after 10 failures, got %d", w.Code)
+	}
+}
+
+func TestExportCSV_NeutralizesFormulaInjection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	database := setupTestDB(t)
+	now := "2026-12-27T00:00:00Z"
+	database.Exec(`INSERT INTO scans (id, target, scan_type, status, started_at, finished_at, created_at, updated_at) VALUES ('s1', '127.0.0.1', 'packages', 'done', ?, ?, ?, ?)`, now, now, now, now)
+	database.Create(&db.Vulnerability{ScanID: "s1", CveID: "CVE-1", PackageName: "pkg", Severity: "UNKNOWN", Description: "=CMD|' /C calc'!A0"})
+
+	r := gin.New()
+	exportHandler := handlers.NewExportHandler(database)
+	r.GET("/api/reports/last/export", exportHandler.ExportLastReport)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest(http.MethodGet, "/api/reports/last/export?format=csv", nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	if !bytes.Contains(w.Body.Bytes(), []byte("'=CMD|")) {
+		t.Errorf("expected CSV formula to be prefixed with apostrophe, got %q", w.Body.String())
+	}
+}

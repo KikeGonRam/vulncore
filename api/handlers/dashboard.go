@@ -33,24 +33,16 @@ type PackageVulnCount struct {
 	MaxSeverity string `json:"max_severity"`
 }
 
-// GetStats returns summary statistics for the dashboard
+// GetStats returns summary statistics for the latest completed scan.
 func (h *DashboardHandler) GetStats(c *gin.Context) {
 	var stats DashboardStats
+	severities := []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"}
+	stats.SeverityBreakdown = make(map[string]int64, len(severities))
+	for _, s := range severities {
+		stats.SeverityBreakdown[s] = 0
+	}
 
 	h.db.Model(&db.Scan{}).Where("status = ?", "done").Count(&stats.TotalScans)
-	h.db.Model(&db.Vulnerability{}).Count(&stats.TotalVulnerabilities)
-	h.db.Model(&db.Vulnerability{}).Where("is_exploited = ?", true).Count(&stats.TotalExploited)
-	h.db.Model(&db.Vulnerability{}).Where("exploit_score > ?", 0.1).Count(&stats.HighRiskCount)
-	h.db.Model(&db.Port{}).Where("state = ?", "open").Count(&stats.TotalOpenPorts)
-
-	// Severity breakdown
-	severities := []string{"CRITICAL", "HIGH", "MEDIUM", "LOW"}
-	stats.SeverityBreakdown = make(map[string]int64)
-	for _, s := range severities {
-		var count int64
-		h.db.Model(&db.Vulnerability{}).Where("severity = ?", s).Count(&count)
-		stats.SeverityBreakdown[s] = count
-	}
 
 	// Last scan — use Find+Limit instead of First to avoid "record not found" log
 	var lastScans []db.Scan
@@ -58,26 +50,50 @@ func (h *DashboardHandler) GetStats(c *gin.Context) {
 		Order("finished_at DESC").
 		Limit(1).
 		Find(&lastScans)
-	if len(lastScans) > 0 {
-		stats.LastScanAt = lastScans[0].FinishedAt
+	if len(lastScans) == 0 {
+		c.JSON(http.StatusOK, stats)
+		return
 	}
 
-	// Top vulnerable packages
+	lastID := lastScans[0].ID
+	stats.LastScanAt = lastScans[0].FinishedAt
+
+	h.db.Model(&db.Vulnerability{}).Where("scan_id = ?", lastID).Count(&stats.TotalVulnerabilities)
+	h.db.Model(&db.Vulnerability{}).Where("scan_id = ? AND is_exploited = ?", lastID, true).Count(&stats.TotalExploited)
+	h.db.Model(&db.Vulnerability{}).Where("scan_id = ? AND exploit_score > ?", lastID, 0.1).Count(&stats.HighRiskCount)
+	h.db.Model(&db.Port{}).Where("scan_id = ? AND state = ?", lastID, "open").Count(&stats.TotalOpenPorts)
+
+	// Severity breakdown for the latest scan
+	for _, s := range severities {
+		var count int64
+		h.db.Model(&db.Vulnerability{}).Where("scan_id = ? AND severity = ?", lastID, s).Count(&count)
+		stats.SeverityBreakdown[s] = count
+	}
+
+	// Top vulnerable packages — map numeric rank back to label instead of alphabetical MAX(severity)
 	rows, err := h.db.Raw(`
-		SELECT package_name, COUNT(*) as count,
-		MAX(CASE severity
-			WHEN 'CRITICAL' THEN 4
-			WHEN 'HIGH'     THEN 3
-			WHEN 'MEDIUM'   THEN 2
-			WHEN 'LOW'      THEN 1
-			ELSE 0 END) as max_sev_num,
-		MAX(severity) as max_severity
-		FROM vulnerabilities
-		WHERE deleted_at IS NULL
-		GROUP BY package_name
+		SELECT package_name, count, max_sev_num,
+			CASE max_sev_num
+				WHEN 4 THEN 'CRITICAL'
+				WHEN 3 THEN 'HIGH'
+				WHEN 2 THEN 'MEDIUM'
+				WHEN 1 THEN 'LOW'
+				ELSE 'UNKNOWN' END as max_severity
+		FROM (
+			SELECT package_name, COUNT(*) as count,
+				MAX(CASE severity
+					WHEN 'CRITICAL' THEN 4
+					WHEN 'HIGH'     THEN 3
+					WHEN 'MEDIUM'   THEN 2
+					WHEN 'LOW'      THEN 1
+					ELSE 0 END) as max_sev_num
+			FROM vulnerabilities
+			WHERE scan_id = ? AND deleted_at IS NULL
+			GROUP BY package_name
+		)
 		ORDER BY max_sev_num DESC, count DESC
 		LIMIT 10
-	`).Rows()
+	`, lastID).Rows()
 
 	if err == nil {
 		defer rows.Close()
@@ -98,6 +114,7 @@ type TimelinePoint struct {
 	High     int    `json:"high"`
 	Medium   int    `json:"medium"`
 	Low      int    `json:"low"`
+	Unknown  int    `json:"unknown"`
 }
 
 // GetTimeline returns vulnerability counts over time for charts
@@ -108,7 +125,8 @@ func (h *DashboardHandler) GetTimeline(c *gin.Context) {
 			SUM(CASE WHEN v.severity = 'CRITICAL' THEN 1 ELSE 0 END) as critical,
 			SUM(CASE WHEN v.severity = 'HIGH'     THEN 1 ELSE 0 END) as high,
 			SUM(CASE WHEN v.severity = 'MEDIUM'   THEN 1 ELSE 0 END) as medium,
-			SUM(CASE WHEN v.severity = 'LOW'      THEN 1 ELSE 0 END) as low
+			SUM(CASE WHEN v.severity = 'LOW'      THEN 1 ELSE 0 END) as low,
+			SUM(CASE WHEN v.severity = 'UNKNOWN'  THEN 1 ELSE 0 END) as unknown
 		FROM scans s
 		LEFT JOIN vulnerabilities v ON v.scan_id = s.id AND v.deleted_at IS NULL
 		WHERE s.status = 'done'
@@ -127,7 +145,7 @@ func (h *DashboardHandler) GetTimeline(c *gin.Context) {
 	var timeline []TimelinePoint
 	for rows.Next() {
 		var point TimelinePoint
-		rows.Scan(&point.Date, &point.Critical, &point.High, &point.Medium, &point.Low)
+		rows.Scan(&point.Date, &point.Critical, &point.High, &point.Medium, &point.Low, &point.Unknown)
 		timeline = append(timeline, point)
 	}
 

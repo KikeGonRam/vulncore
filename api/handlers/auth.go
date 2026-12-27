@@ -1,24 +1,95 @@
 package handlers
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"net/http"
 	"os"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/vulncore/api/middleware"
 )
 
-type AuthHandler struct{}
+const (
+	loginMaxFailures = 10
+	loginWindow      = 1 * time.Minute
+)
 
-func NewAuthHandler() *AuthHandler { return &AuthHandler{} }
+type failureWindow struct {
+	count   int
+	resetAt time.Time
+}
+
+type AuthHandler struct {
+	mu       sync.Mutex
+	failures map[string]*failureWindow
+}
+
+func NewAuthHandler() *AuthHandler {
+	return &AuthHandler{failures: make(map[string]*failureWindow)}
+}
+
+func constantTimeEqual(a, b string) bool {
+	ha := sha256.Sum256([]byte(a))
+	hb := sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
+}
+
+func (h *AuthHandler) isRateLimited(ip string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	w, ok := h.failures[ip]
+	if !ok {
+		return false
+	}
+	if now.After(w.resetAt) {
+		delete(h.failures, ip)
+		return false
+	}
+	return w.count >= loginMaxFailures
+}
+
+func (h *AuthHandler) recordFailure(ip string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	if len(h.failures) > 1000 {
+		for k, v := range h.failures {
+			if now.After(v.resetAt) {
+				delete(h.failures, k)
+			}
+		}
+	}
+	w, ok := h.failures[ip]
+	if !ok || now.After(w.resetAt) {
+		h.failures[ip] = &failureWindow{count: 1, resetAt: now.Add(loginWindow)}
+		return
+	}
+	w.count++
+}
+
+func (h *AuthHandler) resetFailures(ip string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.failures, ip)
+}
 
 type LoginRequest struct {
 	Username string `json:"username" binding:"required"`
 	Password string `json:"password" binding:"required"`
 }
 
-// Login valida credenciales y devuelve el token de acceso.
+// Login validates credentials and returns an expiring signed access token.
 func (h *AuthHandler) Login(c *gin.Context) {
+	ip := c.ClientIP()
+	if h.isRateLimited(ip) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many failed login attempts, try again later"})
+		return
+	}
+
 	var req LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -37,12 +108,16 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	if req.Username != expectedUser || req.Password != expectedPass {
+	userOK := constantTimeEqual(req.Username, expectedUser)
+	passOK := constantTimeEqual(req.Password, expectedPass)
+	if !userOK || !passOK {
+		h.recordFailure(ip)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid credentials"})
 		return
 	}
 
-	token := middleware.TokenFromCredentials(req.Username)
+	h.resetFailures(ip)
+	token := middleware.GenerateToken(req.Username)
 	c.JSON(http.StatusOK, gin.H{
 		"token":    token,
 		"username": req.Username,

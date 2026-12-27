@@ -1,10 +1,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
@@ -33,6 +39,28 @@ func dbPath() string {
 	return "./data/vulncore.db"
 }
 
+func corsConfig() cors.Config {
+	cfg := cors.Config{
+		AllowMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowHeaders: []string{"Origin", "Content-Type", "Authorization"},
+	}
+	if origins := strings.TrimSpace(os.Getenv("VULNCORE_CORS_ORIGINS")); origins != "" {
+		parts := strings.Split(origins, ",")
+		allowed := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if p = strings.TrimSpace(p); p != "" {
+				allowed = append(allowed, p)
+			}
+		}
+		cfg.AllowOrigins = allowed
+		cfg.AllowCredentials = false
+	} else {
+		cfg.AllowOrigins = []string{"*"}
+		cfg.AllowCredentials = false
+	}
+	return cfg
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		if err := checkHealth("http://127.0.0.1:" + serverPort() + "/api/health"); err != nil {
@@ -51,12 +79,8 @@ func main() {
 	}
 
 	r := gin.Default()
-	r.Use(cors.New(cors.Config{
-		AllowOrigins:     []string{"*"},
-		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization"},
-		AllowCredentials: true,
-	}))
+	r.Use(middleware.SecurityHeaders())
+	r.Use(cors.New(corsConfig()))
 
 	// Web files
 	exe, _ := os.Executable()
@@ -78,15 +102,15 @@ func main() {
 	})
 
 	// ── Handlers ────────────────────────────────────
-	authHandler   := handlers.NewAuthHandler()
-	scanHandler   := handlers.NewScanHandler(database)
+	authHandler := handlers.NewAuthHandler()
+	scanHandler := handlers.NewScanHandler(database)
 	reportHandler := handlers.NewReportHandler(database)
-	dashHandler   := handlers.NewDashboardHandler(database)
+	dashHandler := handlers.NewDashboardHandler(database)
 	exportHandler := handlers.NewExportHandler(database)
 
 	// ── Public routes ────────────────────────────────
 	r.GET("/api/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok", "version": "0.1.0"})
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "version": "0.5.0"})
 	})
 
 	api := r.Group("/api")
@@ -98,32 +122,53 @@ func main() {
 	{
 		protected.GET("/auth/me", authHandler.Me)
 
-		protected.POST("/scan/full",          scanHandler.RunFullScan)
-		protected.GET("/scan/ports",          scanHandler.ScanPorts)
-		protected.GET("/scan/packages",       scanHandler.ScanPackages)
-		protected.GET("/scan/:id/status",     scanHandler.GetScanStatus)
+		protected.POST("/scan/full", scanHandler.RunFullScan)
+		protected.GET("/scan/ports", scanHandler.ScanPorts)
+		protected.GET("/scan/packages", scanHandler.ScanPackages)
+		protected.GET("/scan/:id/status", scanHandler.GetScanStatus)
 
-		protected.GET("/vulnerabilities",     reportHandler.GetVulnerabilities)
+		protected.GET("/vulnerabilities", reportHandler.GetVulnerabilities)
 		protected.GET("/vulnerabilities/:id", reportHandler.GetVulnerabilityDetail)
-		protected.GET("/reports/last",        reportHandler.GetLastReport)
-		protected.GET("/reports",             reportHandler.GetAllReports)
+		protected.GET("/reports/last", reportHandler.GetLastReport)
+		protected.GET("/reports", reportHandler.GetAllReports)
 
 		protected.GET("/reports/last/export", exportHandler.ExportLastReport)
 
-		protected.GET("/dashboard/stats",     dashHandler.GetStats)
-		protected.GET("/dashboard/timeline",  dashHandler.GetTimeline)
-		protected.GET("/history",             dashHandler.GetHistory)
+		protected.GET("/dashboard/stats", dashHandler.GetStats)
+		protected.GET("/dashboard/timeline", dashHandler.GetTimeline)
+		protected.GET("/history", dashHandler.GetHistory)
 	}
 
 	sched := scheduler.New(database)
 	sched.Start()
-	defer sched.Stop()
 
 	port := serverPort()
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      12 * time.Minute,
+		IdleTimeout:       60 * time.Second,
+	}
 
-	log.Printf("VulnCore running on http://0.0.0.0:%s", port)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	if err := r.Run(":" + port); err != nil {
-		log.Fatalf("Server error: %v", err)
+	go func() {
+		log.Printf("VulnCore running on http://0.0.0.0:%s", port)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Server error: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("Shutting down VulnCore...")
+	sched.Stop()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Graceful shutdown error: %v", err)
 	}
 }

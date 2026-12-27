@@ -29,7 +29,7 @@ COPY --from=go-builder   /build/vulncore-api                             ./
 COPY web/                ./web/
 COPY configs/            ./configs/
 
-RUN mkdir -p /data && useradd -r -s /bin/false vulncore && chown -R vulncore:vulncore /app /data
+RUN mkdir -p /data && useradd -r -s /bin/false vulncore && chown -R vulncore:vulncore /data && chmod 755 /app /app/vulncore-scanner /app/vulncore-api
 
 USER vulncore
 

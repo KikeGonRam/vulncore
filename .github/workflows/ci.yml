@@ -17,7 +17,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -50,7 +52,7 @@ jobs:
         run: cargo build --release
 
       - name: Upload scanner binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vulncore-scanner-linux-amd64
           path: scanner/target/release/vulncore-scanner
@@ -61,18 +63,21 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
           go-version-file: api/go.mod
 
-      - name: Install dependencies
+      - name: Install and verify dependencies
         working-directory: api
         run: |
-          go mod tidy
           go mod download
+          go mod verify
+          go mod tidy -diff
 
       - name: Vet
         working-directory: api
@@ -87,7 +92,7 @@ jobs:
         run: go build -ldflags="-s -w" -o vulncore-api .
 
       - name: Upload API binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vulncore-api-linux-amd64
           path: api/vulncore-api
@@ -98,7 +103,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build image
         run: docker build -t vulncore:ci .
       - name: Scan the image packages with its own scanner
@@ -131,7 +138,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download scanner
         uses: actions/download-artifact@v8
@@ -151,7 +160,7 @@ jobs:
           zip -r vulncore-linux-amd64.zip dist/ web/ configs/ README.md install.sh Makefile
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vulncore-linux-amd64
           path: vulncore-linux-amd64.zip
