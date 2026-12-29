@@ -3,8 +3,8 @@ module github.com/vulncore/api
 go 1.26.10
 
 require (
-	github.com/gin-contrib/cors v1.7.12
-	github.com/gin-gonic/gin v1.12.0
+	github.com/gin-contrib/cors v1.7.13
+	github.com/gin-gonic/gin v1.13.0
 	github.com/google/uuid v1.6.0
 	github.com/robfig/cron/v3 v3.0.1
 	gorm.io/driver/sqlite v1.6.0
